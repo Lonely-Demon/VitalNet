@@ -7,7 +7,7 @@
 > `ARCHITECTURE_RESTRUCTURE.md`). Section 1.3's `features_config.json`
 > plan and Section 2.1's composite-cursor pagination are both now
 > implemented, for example. Kept for historical record. For the current,
-> accurate state of the codebase, see **[CODEBASE_MAP.md](./CODEBASE_MAP.md)**
+> accurate state of the codebase, see **[CODEBASE_MAP.md](../CODEBASE_MAP.md)**
 > at the repo root.
 
 > **Version:** 1.2 — March 2026 (Phase 11 PWA Hardening)  

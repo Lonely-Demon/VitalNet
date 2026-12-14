@@ -29,7 +29,7 @@ export function validatePushEndpoint(endpoint: string): void {
     throw new HttpError(400, "Invalid push endpoint URL");
   }
 
-  if (url.protocol !== "https:") {
+  if (url.protocol !== "https:" || url.username || url.password || url.port || url.hash) {
     throw new HttpError(400, "Push endpoint must use HTTPS");
   }
 
@@ -53,8 +53,8 @@ interface PushSubscriptionRow {
 async function sendOne(subscription: PushSubscriptionRow, payload: string): Promise<void> {
   try {
     validatePushEndpoint(subscription.endpoint);
-  } catch (err) {
-    console.warn(`Skipping push send to unauthorized endpoint ${subscription.endpoint}:`, err);
+  } catch {
+    console.warn("Skipping push send to an invalid endpoint");
     return;
   }
   try {
@@ -64,6 +64,7 @@ async function sendOne(subscription: PushSubscriptionRow, payload: string): Prom
         keys: { p256dh: subscription.p256dh_key, auth: subscription.auth_key },
       },
       payload,
+      { timeout: 5000 },
     );
   } catch (e) {
     const statusCode = (e as { statusCode?: number } | undefined)?.statusCode;
@@ -79,14 +80,14 @@ async function sendOne(subscription: PushSubscriptionRow, payload: string): Prom
         console.warn(`Failed to remove stale push subscription ${subscription.id}`);
       }
     } else {
-      console.warn(`Push send failed (status=${statusCode}):`, e);
+      console.warn(`Push send failed (status=${statusCode})`);
     }
   }
 }
 
 /**
  * Fire-and-forget push to all subscribed doctors/admins at a facility (or
- * everyone subscribed, if facilityId is null). Called from routes/cases.ts
+ * nobody, if facilityId is null). Called from routes/cases.ts
  * without being awaited on the request's critical path — never throws into
  * the caller. No-ops silently if VAPID isn't configured (Realtime, where
  * wired, is still the primary channel).
@@ -98,15 +99,14 @@ export async function pushEmergencyAlert(
   caseId?: string,
 ): Promise<void> {
   const config = getConfig();
-  if (!config.vapidPublicKey || !config.vapidPrivateKey) return;
+  if (!facilityId || !config.vapidPublicKey || !config.vapidPrivateKey) return;
 
   webpush.setVapidDetails(config.vapidSubject, config.vapidPublicKey, config.vapidPrivateKey);
 
   let subscriptions: PushSubscriptionRow[];
   try {
-    let query = getSupabaseAdmin().from("push_subscriptions").select("id, endpoint, p256dh_key, auth_key");
-    if (facilityId) query = query.eq("facility_id", facilityId);
-    const { data, error } = await query;
+    const { data, error } = await getSupabaseAdmin().from("push_subscriptions")
+      .select("id, endpoint, p256dh_key, auth_key").eq("facility_id", facilityId);
     if (error) throw error;
     subscriptions = (data ?? []) as PushSubscriptionRow[];
   } catch (e) {
@@ -119,6 +119,8 @@ export async function pushEmergencyAlert(
     body,
     ...(caseId ? { case_id: caseId } : {}),
   });
-  // F-07: Bounded parallel fanout via Promise.allSettled eliminates serial head-of-line delay
-  await Promise.allSettled(subscriptions.map((sub) => sendOne(sub, payload)));
+  const batchSize = 10;
+  for (let start = 0; start < subscriptions.length; start += batchSize) {
+    await Promise.allSettled(subscriptions.slice(start, start + batchSize).map((sub) => sendOne(sub, payload)));
+  }
 }

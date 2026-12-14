@@ -121,7 +121,10 @@
       "analyzing": "Analyzing Case...",
       "submitAnother": "Submit Another Case",
       "checkHistory": "Check History",
-      "checking": "Checking..."
+      "checking": "Checking...",
+      "clearUnreadableDraft": "Clear unreadable draft",
+      "syncPending": "Sync pending cases",
+      "syncing": "Syncing…"
     },
     "result": {
       "savedLocallyTitle": "Case Saved Locally",
@@ -151,7 +154,8 @@
       "pendingLabel": "Local check unavailable — will be triaged on sync",
       "lowConfidence": "Model uncertain on this case — please have a clinician review carefully.",
       "sendingOnline": "Sending to server for full analysis…",
-      "sendingOffline": "Offline — queued for sync. Full briefing will appear for the doctor when connectivity returns."
+      "sendingOffline": "Offline — queued for sync. Full briefing will appear for the doctor when connectivity returns.",
+      "classificationUnavailable": "Local classification failed. Treat acuity as unknown and request clinician review; the case remains queued."
     },
     "errors": {
       "consentRequired": "Patient consent is required before submitting case data.",
@@ -159,7 +163,8 @@
       "validationFailed": "Please fix the validation errors below before submitting.",
       "queueFull": "Offline queue is full (50 cases). Connect to internet to sync before submitting more cases.",
       "submissionFailed": "Submission failed. Check connection.",
-      "patientKeyInvalid": "Code must be in the format XXXX-XXXX (no 0/O/1/I/L)"
+      "patientKeyInvalid": "Code must be in the format XXXX-XXXX (no 0/O/1/I/L)",
+      "draftUnreadable": "Saved draft could not be opened. It is being preserved; recover or explicitly clear it before continuing."
     },
     "voice": {
       "start": "Speak to fill this field",

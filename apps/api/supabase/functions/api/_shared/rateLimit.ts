@@ -29,7 +29,7 @@ export function rateLimit(max: number, windowSeconds: number) {
     const key = await rateLimitKey(c);
     const db = getSupabaseAnon();
     const { data, error } = await db.rpc("fn_rate_limit", {
-      p_key: key,
+      p_key: `${c.req.method}:${c.req.routePath}:${key}`,
       p_max: max,
       p_window_s: windowSeconds,
     });
@@ -39,11 +39,12 @@ export function rateLimit(max: number, windowSeconds: number) {
       // would silently disable abuse protection on every Edge isolate. The
       // Edge backend is not live yet, so callers can retry after the store is
       // healthy rather than receiving an unprotected request path.
-      console.error("fn_rate_limit call failed", error);
+      console.error("fn_rate_limit call failed", error.code);
       return c.json({ detail: "Rate limit service unavailable" }, 503);
     }
 
     if (data !== true) {
+      c.header("Retry-After", String(windowSeconds));
       return c.json({ detail: "Rate limit exceeded" }, 429);
     }
     await next();

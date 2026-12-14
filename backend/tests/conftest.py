@@ -11,9 +11,9 @@ not collected by pytest — it has no test_-prefixed functions).
 """
 import os
 
-from jose import jwt as _jwt
+import jwt as _jwt
 
-_fake_key = _jwt.encode({"role": "anon"}, "x", algorithm="HS256")
+_fake_key = _jwt.encode({"role": "anon"}, "synthetic-fixture-only-32-byte-secret", algorithm="HS256")
 
 
 def _fill(key: str, value: str) -> None:

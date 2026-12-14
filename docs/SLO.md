@@ -38,29 +38,23 @@ format, admin-only) plus `GET /api/health`:
 |---|---|
 | 99.5% | Rolling 30 days |
 
-Rationale for 99.5% rather than a stricter 99.9%+: this is a single-region
-deployment on Railway/Vercel-class infrastructure (`README.md`'s
-Deployment section), not a multi-region active-active system — 99.5%
-(~3.6 hours/month) is an honest target for that architecture, not an
-aspirational one. Raising it requires the infrastructure investment
-first (multi-instance + `RATE_LIMIT_STORAGE_URI` shared store,
-`docs/DECISIONS.md` §4/§8's horizontal-scaling notes), not just a document
-edit.
+At 99.5%, a 30-day window allows 3.6 hours of downtime. This planning
+target assumes the single-region architecture in the
+[deployment runbook](DEPLOYMENT_RUNBOOK.md). Multi-instance FastAPI
+deployments can configure the shared `RATE_LIMIT_STORAGE_URI` store.
 
 ### Latency
 
 | Endpoint class | p50 | p90 | p99 |
 |---|---|---|---|
-| `POST /api/cases` (submit + triage + LLM briefing) | < 2.5s | < 6s | < 12s |
+| `POST /api/submit` (submit + triage + briefing) | < 2.5s | < 6s | < 12s |
 | Read endpoints (`GET /api/cases`, `/api/analytics/*`) | < 300ms | < 800ms | < 2s |
 | `GET /api/health` | < 100ms | < 300ms | < 1s |
 
-The submit-case target is wide because `app/services/llm.py`'s 4-tier LLM
-fallback (Groq 70B → Groq 8B → Gemini Flash → Gemini Flash-Lite) can take
-several seconds on a downgrade — and because the triage classification
-itself (the clinically load-bearing part) is LLM-independent and returns
-in milliseconds; a slow LLM briefing degrades UX, not safety
-(`docs/CLINICAL_GOVERNANCE.md`'s guardrail #2).
+Measure submit latency with the provider configuration recorded. FastAPI can
+use the local briefing or try Groq when enabled and configured. Gemini requires
+explicit opt-in for synthetic development. Classification runs independently
+of briefing generation. [Provider controls](SECURITY.md)
 
 ### Error rate
 
@@ -74,22 +68,16 @@ errors for this SLO — a 429 is the rate limiter working as designed
 is still worth investigating (either legitimate load growth needing a
 higher limit, or an abuse pattern) — see `docs/INCIDENT_RESPONSE.md`.
 
-### Triage availability — the one SLO that's actually load-bearing clinically
+### Triage availability
 
-**Target: the triage pipeline must return a classification for every
-well-formed submission, 100% of the time, online or offline.**
-
-This is not a statistical target with an error budget — it's a hard
-design invariant already built and tested for, not something this
-document is introducing:
-- Online: `predict_triage()`'s three layers (deterministic safety net →
-  trained model → NEWS2 floor, `MODEL_CARD.md`) mean a triage is produced
-  even for inputs the model was never trained on.
-- Offline: the JS tree evaluator + the same safety-net/NEWS2 logic
-  mirrored in `triageClassifier.js` (Option 6, `docs/DECISIONS.md` §2)
-  gives the same guarantee with no network dependency.
-- `tests/test_classifier_safety.py` asserts this in CI on every commit —
-  the SLO for this one is "the test suite," not a production dashboard.
+Track finalized online classifications and preliminary browser results
+separately. Online FastAPI uses deterministic safety rules, the model, and a
+NEWS2 floor. Its application startup requires the workflow schema contract.
+Offline intake uses the shared hybrid evaluator. If the browser model cannot
+load, it can still surface a deterministic override. Cases with no
+override remain pending for triage on sync. These states require separate
+counts when measuring triage availability.
+[Testing strategy](TESTING_STRATEGY.md)
 
 ## Error budget
 
@@ -98,13 +86,66 @@ acceptable downtime. There is currently no automated error-budget
 tracking or burn-rate alerting — this section states the arithmetic, not
 a working alerting pipeline (see "What this isn't").
 
+## Operational measurement before a pilot
+
+No production service-level baseline or alert delivery has been verified.
+The current keep-alive workflows are availability nudges, not monitoring:
+they do not measure case delivery, queue age, request latency distributions,
+or alert a human owner. Before any pilot, use synthetic traffic to record
+an aggregate baseline for request latency/errors, offline outbox age and
+successful delivery, and degraded-service duration. Keep identifiers and
+request bodies out of the telemetry. Assign an alert owner and demonstrate
+one alert reaches them before treating an SLO as operational. Record the
+date, environment, measured window, and result in the deployment evidence
+log; do not promote aspirational targets to measured claims.
+
+### Synthetic local outbox delivery and recovery exercise
+
+The focused browser harness in
+`apps/web/tests/offline_queue_measurement.spec.js` uses the real web
+application's IndexedDB outbox, WebCrypto encryption, and `processQueue()`
+drain path. It queues three fixed synthetic events, injects one transient
+HTTP 503 from a Playwright-local mock receiver, and verifies that the other
+two deliver on the first drain and the remaining event delivers on retry.
+It reports only aggregate counts, timings, and harness provenance; event IDs
+and payloads are not logged. Run from the repository root with fake local
+configuration values (no Supabase or backend service is contacted):
+
+```bash
+VITE_SUPABASE_URL=https://test.supabase.co \
+VITE_SUPABASE_ANON_KEY=synthetic-test-key \
+VITE_API_BASE_URL=http://localhost:8000 \
+pnpm --filter @vitalnet/web exec playwright test \
+  --config playwright.measurement.config.js \
+  tests/offline_queue_measurement.spec.js
+```
+
+One local run on 2026-12-13 completed successfully (Playwright test: 1
+passed). Provenance: `2026-12-13T08:24:36.388Z`, commit
+`983b93671c29340165e15f92ea01ade15eb96477`, working tree dirty, harness
+version `1.0.0`, fixed synthetic inputs and fresh event UUIDs. With a three-event sample, 2/3
+delivered on the first pass, the injected transient failure was recovered on
+retry, and the final pending count was 0. Enqueue time was 47 ms, retry
+recovery took 3,537 ms, and total enqueue-to-delivery time was 14,232 ms. The
+latter includes the configured 3.5-second inter-item drain delay; it is not a
+pure network-latency result. Each run emits its UTC timestamp, git commit,
+execution mode, harness version, working-tree dirty flag, sample size, and
+fixed scenario alongside aggregate measurements.
+
+This is a repeatable code-path exercise, not a service-level estimate: the
+receiver is mocked in one local Chromium browser, the sample is only three
+events, and the injected outage is a single deterministic 503. It does not
+measure production network variability, server persistence, long offline
+duration, multi-tab races, queue capacity, throughput under load, or alert
+delivery. No clinical validation or efficacy claim follows from it.
+
 ## Example queries (PromQL)
 
 Once scraped into a real Prometheus instance:
 
 ```promql
 # p99 latency for case submission
-histogram_quantile(0.99, sum(rate(vitalnet_http_request_duration_seconds_bucket{route="/api/cases"}[5m])) by (le))
+histogram_quantile(0.99, sum(rate(vitalnet_http_request_duration_seconds_bucket{route="/api/submit",method="POST"}[5m])) by (le))
 
 # 5xx error rate, all routes
 sum(rate(vitalnet_http_requests_total{status=~"5.."}[5m])) / sum(rate(vitalnet_http_requests_total[5m]))
@@ -116,22 +157,22 @@ sum(rate(vitalnet_triage_classifications_total{triage_level="EMERGENCY"}[1h]))
 ### Scrape configuration
 
 `/api/metrics` is admin-gated like every other admin surface
-(`test_admin_authz.py`). Prometheus supports a static bearer token for a
-scrape job:
+(`test_admin_authz.py`). Prometheus can read a bearer credential from a deployment-managed file. The
+credential must carry a valid, current admin session:
 
 ```yaml
 scrape_configs:
   - job_name: vitalnet-backend
     metrics_path: /api/metrics
     scheme: https
-    bearer_token: "<a long-lived JWT for an admin service account>"
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/vitalnet-metrics-token
     static_configs:
-      - targets: ["your-backend.up.railway.app"]
+      - targets: ["your-fastapi-host.example"]
 ```
 
-Provisioning that service account and rotating its token is an
-operational task for the deployment, not something this repository can
-do on its own.
+Provision and rotate the short-lived admin access token in the deployment environment. Monitor scrape failures when the credential expires.
 
 ## What this isn't
 

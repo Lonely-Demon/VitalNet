@@ -1,6 +1,6 @@
 import logging
 import sys
-from pythonjsonlogger import jsonlogger
+from pythonjsonlogger.json import JsonFormatter
 
 from app.core.correlation import get_correlation_id
 
@@ -28,7 +28,7 @@ def setup_logging() -> logging.Logger:
         root_logger.handlers.pop()
 
     handler = logging.StreamHandler(sys.stdout)
-    formatter = jsonlogger.JsonFormatter(
+    formatter = JsonFormatter(
         "%(asctime)s %(levelname)s %(name)s %(module)s %(message)s %(correlation_id)s"
     )
     handler.setFormatter(formatter)

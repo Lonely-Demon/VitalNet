@@ -40,10 +40,12 @@ export function useDraftSave(ownerId) {
       const draft = await db.get(STORE, effectiveKey)
       if (draft && Date.now() - draft.savedAt < DRAFT_TTL_MS) {
         const decrypted = await decryptOutboxPayload(draft.formData, effectiveOwner, effectiveKey)
+        if (decrypted == null) throw new Error('Draft decryption returned no data')
         return decrypted
       }
     } catch (e) {
       console.warn('[VitalNet] Failed to load/decrypt draft', e)
+      throw new Error('DRAFT_UNREADABLE')
     }
     return null
   }, [ownerId])

@@ -9,7 +9,12 @@
 // what a (mocked) LLM tier returns — ported from llm.py's _enforce_schema
 // contract.
 import { assertEquals, assertStringIncludes } from "@std/assert";
-import { generateBriefing, generatePatientSummary, generateProtocolAnswer } from "../_shared/llm.ts";
+import {
+  buildPatientContext,
+  generateBriefing,
+  generatePatientSummary,
+  generateProtocolAnswer,
+} from "../_shared/llm.ts";
 import { _setConfigForTest, type Config } from "../_shared/config.ts";
 
 function testConfig(overrides: Partial<Config> = {}): Config {
@@ -51,6 +56,48 @@ const FORM = {
   known_conditions: null,
   current_medications: null,
 };
+
+Deno.test("buildPatientContext: omits exact location and all current/prior free text", () => {
+  const context = buildPatientContext({
+    ...FORM,
+    location: "EdgeClinicSynthetic42",
+    chief_complaint: "CurrentNarrativeSynthetic43",
+    complaint_duration: "DurationSynthetic44",
+    observations: "ObservationSynthetic45",
+    known_conditions: "ConditionSynthetic46",
+    current_medications: "MedicationSynthetic47",
+    symptoms: ["chest_pain", "IdentifierSynthetic50"],
+  }, {
+    triage_level: "URGENT",
+    confidence_score: 0.8,
+    risk_driver: "fever",
+    low_confidence: false,
+    prior_visits: [{
+      triage_level: "ROUTINE",
+      chief_complaint: "PriorNarrativeSynthetic51",
+      created_at: "2026-01-01",
+      bp_systolic: 120,
+    }],
+  });
+
+  for (
+    const identifier of [
+      "EdgeClinicSynthetic42",
+      "CurrentNarrativeSynthetic43",
+      "DurationSynthetic44",
+      "ObservationSynthetic45",
+      "ConditionSynthetic46",
+      "MedicationSynthetic47",
+      "IdentifierSynthetic50",
+      "PriorNarrativeSynthetic51",
+    ]
+  ) {
+    assertEquals(context.includes(identifier), false, `${identifier} leaked to provider context`);
+  }
+  assertStringIncludes(context, "chest_pain");
+  assertStringIncludes(context, "Prior Visit");
+  assertEquals(context.includes("2026-01-01"), false);
+});
 
 Deno.test("generateBriefing: no LLM keys configured returns the safe fallback with the tier intact", async () => {
   _setConfigForTest(testConfig());
@@ -109,6 +156,65 @@ Deno.test("generateProtocolAnswer: no LLM keys configured queues the question fo
   assertEquals(result.grounded, false);
   assertEquals(result.generated, false);
   assertStringIncludes(result.answer, "forwarded to a supervisor/doctor");
+});
+
+Deno.test("Gemini synthetic-development opt-in is required and staging/production stay disabled", async () => {
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = () => {
+    calls++;
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ answer: "synthetic", grounded: true }) }] } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+  };
+  try {
+    _setConfigForTest(testConfig({ geminiApiKey: "synthetic", geminiSyntheticDevEnabled: true }));
+    const dev = await generateProtocolAnswer("Synthetic protocol question", "en");
+    assertEquals(dev.generated, true);
+    assertEquals(calls, 1);
+    const briefing = await generateBriefing(FORM, {
+      triage_level: "URGENT",
+      confidence_score: 0.9,
+      risk_driver: "synthetic test",
+      low_confidence: false,
+    });
+    assertEquals(briefing.llm_status, "generated");
+    assertEquals(calls, 2);
+
+    for (const environment of ["staging", "production"] as const) {
+      _setConfigForTest(testConfig({ environment, geminiApiKey: "synthetic", geminiSyntheticDevEnabled: true }));
+      const disabled = await generateProtocolAnswer("Synthetic protocol question", "en");
+      assertEquals(disabled.generated, false);
+      const briefingDisabled = await generateBriefing(FORM, {
+        triage_level: "URGENT",
+        confidence_score: 0.9,
+        risk_driver: "synthetic test",
+        low_confidence: false,
+      });
+      assertEquals(briefingDisabled.llm_status, "fallback");
+      assertEquals(calls, 2);
+    }
+
+    _setConfigForTest(testConfig({ geminiApiKey: "synthetic" }));
+    const noOptIn = await generateProtocolAnswer("Synthetic protocol question", "en");
+    assertEquals(noOptIn.generated, false);
+    const noOptInBriefing = await generateBriefing(FORM, {
+      triage_level: "URGENT",
+      confidence_score: 0.9,
+      risk_driver: "synthetic test",
+      low_confidence: false,
+    });
+    assertEquals(noOptInBriefing.llm_status, "fallback");
+    assertEquals(calls, 2);
+  } finally {
+    globalThis.fetch = original;
+    _setConfigForTest(testConfig());
+  }
 });
 
 // ── sanitizeForPrompt (BUG-13) ──────────────────────────────────────────────
@@ -174,4 +280,29 @@ Deno.test("generateBriefing: fallback segregates rule-mandated vs symptom-inferr
   const hasSymptomInferred = briefing.recommended_immediate_actions.some((a) => a.startsWith("[Symptom-Inferred]"));
   assertEquals(hasRuleMandated, true);
   assertEquals(hasSymptomInferred, true);
+});
+
+Deno.test("local patient text bypasses configured providers", async () => {
+  _setConfigForTest(testConfig({
+    externalPatientTextEnabled: false,
+    groqApiKey: "synthetic",
+    geminiApiKey: "synthetic",
+  }));
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = () => {
+    calls++;
+    return Promise.reject(new Error("Unexpected provider request"));
+  };
+  try {
+    const triage = { triage_level: "URGENT", confidence_score: 1, risk_driver: "fever", low_confidence: false };
+    const briefing = await generateBriefing(FORM, triage);
+    const summary = await generatePatientSummary(briefing, triage, "en");
+    assertEquals(briefing.llm_status, "fallback");
+    assertEquals(summary.generated, false);
+    assertEquals(calls, 0);
+  } finally {
+    globalThis.fetch = original;
+    _setConfigForTest(testConfig());
+  }
 });

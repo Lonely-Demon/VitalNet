@@ -31,7 +31,7 @@ supabase/functions/api/
     queryTimeout.ts        # per-query timeout + graceful-degradation helper for analytics
     cases.ts               # case row-authorization (3-way role check) + sanitization + risk-driver formatting (Phase 4)
     model.ts               # bundles the trained advisory tree model (_shared/models/*.json) for triage() (Phase 4)
-    llm.ts                 # 4-tier Groq/Gemini fallback: briefing, patient-summary, protocol-answer (Phase 4)
+    llm.ts                 # local and provider-backed briefing, patient summary, protocol Q&A
     prompts.ts              # static system-prompt text ported from backend/prompts + protocol_knowledge.md (Phase 4)
     voice.ts                # Groq Whisper -> Sarvam AI transcription fallback (Phase 4)
     webpush.ts               # VAPID web push send (via the "web-push" npm package) — FLAGGED, see its header (Phase 4)
@@ -45,30 +45,28 @@ supabase/functions/api/
 
 - **Cold starts**: a Render container idles down; an edge function's cold start is
   milliseconds, removing the `backend-keepalive.yml` workaround (Phase 6).
-- **JWT verification that's actually fast for this project's signing algorithm**: the
-  Python backend's fast path is local HS256 decode, which always misses (falling
-  through to a network call) if the project uses Supabase's newer asymmetric signing
-  keys — see `_shared/auth.ts`'s header comment. Here BOTH paths (HS256 local decode,
-  JWKS local verify) are local and cached in-process; whichever matches the project's
-  actual algorithm wins, with no network fallback left to be silently always-taken.
+- **Signing-key support**. Edge uses `jose` for local HS256 and asymmetric JWT
+  verification with the configured project's JWKS. FastAPI uses PyJWT for
+  the HS256 hot path and can verify through Supabase Auth. Both resolve
+  the profile separately from the token.
 - **Rate limiting that survives a recycled isolate**: `slowapi`'s in-memory store
   doesn't persist across edge isolate instances. `fn_rate_limit` (a Postgres-backed
   token bucket, `backend/supabase/migrations/phase28_security_definer_fns.sql`) does.
 
-## Status (Phase 3 Tranche A + Phase 4 Tranche B — both complete)
+## Current routing and preproduction status
 
-**"Complete" means the code and its unit tests, not a live deployment.** A
-testing pass found that `phase28`–`phase31` (the SECURITY DEFINER
-functions every RPC call below depends on, and the `client_events` table/
-`case_records` columns Tranche B's write path needs) sat committed in git
-without ever being applied to the live Supabase project — this whole
-tranche would have failed on its first real request. Fixed and re-verified
-(docs/DECISIONS.md §35); `.github/workflows/ci.yml`'s `db-schema-drift`
-job now exists so a migration landing in git but not in the live project
-can't happen silently again. Still true: nothing here has been exercised
-against a live project end-to-end (see Testing below), and no endpoint is
-actually cut over — `apps/web/src/api/base.js` still routes everything to
-`'legacy'`.
+`VITE_API_BACKEND=edge` routes the entire web app to the Edge candidate.
+The Edge URL must point to `/functions/v1/api` on the configured Supabase
+origin. Explicit `legacy` routes every request to FastAPI. With the mode
+unset, the previous optional Edge reads remain available.
+
+The December 2026 preproduction inspection listed no deployed Edge
+function and reported ten missing or inactive database prerequisites.
+Use the [preproduction evidence](../../docs/PREPRODUCTION_EVIDENCE.md)
+and the [staging acceptance gate](../../docs/EDGE_STAGING_ACCEPTANCE.md)
+for migration readiness, deployed authentication and push verification.
+
+## Ported routes
 
 **Tranche A** (read-mostly): middleware stack (CORS, security headers, correlation id,
 CSRF/device guard, rate limiting, hybrid JWT auth with per-isolate profile caching),
@@ -87,23 +85,11 @@ audit log entry. The percentile/median math (`_shared/analyticsStats.ts`) requir
 matching Python's round-half-to-even `round()` exactly — `Math.round()` disagrees at exact
 `.5` index boundaries (caught by a test, see that file's `pythonRound` comment).
 
-**Tranche B** (writes + the rules-first flip — the Round 6 rebuild plan's centerpiece):
+**Write routes**
 
-- **`POST /api/submit` now computes `triage_level` via `@vitalnet/clinical-core`'s
-  `triage()` in `rules_first` mode** (`routes/cases.ts`) — the deterministic rules engine
-  (`packages/clinical-core/src/rules/engine.ts`) is the SOLE source of `triage_level`,
-  replacing the Python backend's ML-authoritative `predict_triage()`. The advisory tree
-  model (bundled from the same trained artifact apps/web fetches, copied into
-  `_shared/models/*.json` — see `_shared/model.ts`) runs alongside and contributes
-  `model_tier`/`model_agreed`/confidence as ADVISORY fields only
-  (`phase29_events_and_advisory_model.sql`'s `model_tier`, `rules_fired`, `model_agreed`
-  columns) — it never influences the tier. `risk_driver` is now built from the rules
-  engine's fired-rule audit trail with citations (`_shared/cases.ts::formatRiskDriver`),
-  replacing the old SHAP-prose explanation — strictly more auditable, since every clause
-  is a citable rule id rather than a black-box feature attribution. The LLM briefing
-  (`_shared/llm.ts`, 4-tier Groq/Gemini fallback via `fetch`, not an SDK) still hard-locks
-  `triage_level`/`disclaimer` on every output path, and the EMERGENCY push-alert fires as
-  a backgrounded task (`EdgeRuntime.waitUntil`) exactly as before.
+- `POST /api/submit` uses the frozen clinical-core hybrid runtime with the
+  same bundled tree artifact as the offline PWA. The safety net and NEWS2
+  floor retain their roles. The briefing retains the calculated tier.
 - The rest of `cases.ts`: `GET /api/cases` (composite-keyset cursor pagination),
   `PATCH .../review`, `PATCH .../triage-override`, `PATCH .../outcome`, `GET .../mine`,
   `GET .../by-patient-key/:key`, `GET .../:id` (detail), `POST .../:id/patient-summary`.
@@ -112,8 +98,10 @@ matching Python's round-half-to-even `round()` exactly — `Math.round()` disagr
 - `routes/dsr.ts`: the DPDP Act 2023 data-subject-request lifecycle — export/erase/
   purge-expired, admin-mediated, anonymization via a redaction marker rather than hard
   delete.
-- `routes/admin.ts`: full user CRUD (incl. bulk CSV onboarding with per-row rollback),
-  facility CRUD (optimistic-concurrency toggle), stats, paginated audit log.
+- `routes/admin.ts`: user lifecycle, bulk onboarding, facility operations,
+  stats and audit log. Some internal Edge handlers and the FastAPI PHC
+  administration contract differ. Require route-by-route authorization
+  parity before an administration cutover.
 - `routes/push.ts` + `_shared/webpush.ts`: subscribe/unsubscribe/check-emergency-
   escalations, and the VAPID send itself via the `web-push` npm package (Deno npm compat)
   — **flagged as the highest-risk port**: no live network test coverage exists (by
@@ -132,10 +120,12 @@ matching Python's round-half-to-even `round()` exactly — `Math.round()` disagr
   domain module (`cases.js`, `admin.js`, `voice.js`, `protocol.js`, `push.js`,
   `stores/syncStore.js`'s `submitCase`/`processQueue`) via `apiBase()` — cutting any one
   endpoint over to the edge function is still a one-line flip, one-line rollback.
-- **Not in this pass**: referral write endpoints (facility-capacity PATCH, create-referral
-  POST, advance-status PATCH) — `referral.ts`'s own Tranche-A header called these out as
-  Tranche B, but they weren't part of the plan's explicit Phase 4 endpoint list and
-  weren't read/ported this round; still served by the legacy backend.
+- **Referral writes**. The Edge implementation includes capacity updates,
+  referral creation and status advances. Creation validates the observed
+  capacity, requires explicit confirmation when full and produces a
+  deterministic SBAR draft. Use database phases 55–56 for the active
+  referral constraint, completion follow-up and workflow-readiness probe.
+  The browser still sends these writes to FastAPI.
 
 The legacy FastAPI backend stays deployable and authoritative until each endpoint is
 individually cut over via the base-URL resolver map.
@@ -149,18 +139,16 @@ the currently live FastAPI backend’s model-primary contract. This keeps offlin
 previews compatible with the authoritative result produced when the queued case
 syncs.
 
-This Edge Function calls the same `triage()` implementation in `rules_first`
-mode, where the deterministic rules engine owns the tier and the trained tree is
-advisory. The Edge Function is implemented and tested but is **not receiving
-production traffic**; the frontend endpoint map remains `'legacy'` until the
-separate clinical review and release gates are satisfied.
+Edge and the offline PWA both use the shared hybrid evaluator. Rules-first
+remains a research and clinical review track. The Edge process checks the
+phase 58 database contract before handling API routes.
 
 `utils/triageClassifier.js` survives only as a thin browser-specific model loader
 (fetching `/models/*.json`). The former apps/web parity suites were removed
 because shared clinical-core tests now own the schema, feature, tree-evaluator,
 and rules-engine contracts.
 
-`apps/web`'s offline submission queue is now a generic outbox (IndexedDB v4,
+`apps/web`'s offline submission queue is now a generic outbox (IndexedDB v5,
 `lib/outbox.js`): `{ event_id, owner_id, type, payload, created_at, attempts, status, last_error }`.
 Legacy v2 rows without an owner are migrated to aggregate-only `recovery_required`
 records and can never be submitted under a later worker's session. The authenticated
@@ -168,6 +156,9 @@ worker can explicitly clear those records after review; the UI never renders the
 payloads. Pending rows owned by the current worker that remain older than seven days
 are surfaced for explicit review and purge, while newer rows and other workers' rows
 are preserved.
+New payloads use the owner's device-keystore encryption key. The
+outbox also supports a consent-revocation tombstone for a submitted case.
+
 `event_id` is the SAME uuid as `case_records.client_id` and the new `X-Event-Id` request
 header — `_shared/idempotency.ts` (wired into `POST /api/submit` after `requireRole`)
 reads `client_events` (via the caller's own RLS-scoped client — `client_events`' existing
@@ -194,6 +185,16 @@ Both rate limiting and PHI audit IP attribution ignore forwarding headers by def
 Set `TRUST_PROXY_HEADERS=true` only when the ingress is documented to overwrite those
 headers before Hono receives them. The Edge Function remains non-production and must
 pass its security and clinical release gates before cutover.
+
+## External processors
+
+Use `EXTERNAL_PATIENT_TEXT_ENABLED=false` for local briefing and patient
+summary output. An unset setting retains the existing provider-enabled
+default. Voice transcription and protocol Q&A are separate paths. Gemini
+requires `ENVIRONMENT=development` and `GEMINI_SYNTHETIC_DEV_ENABLED=true`
+for explicitly synthetic development. See
+[processor evidence](../../docs/PROCESSOR_EVIDENCE.md) for the terms and
+outstanding account-specific review.
 
 ## Running locally
 
@@ -228,9 +229,21 @@ cd supabase/functions/api
 deno test --allow-net --allow-env
 deno fmt --check .
 deno lint .
+deno check index.ts
 ```
 
 Tests are network-independent (see `test/auth.test.ts`'s header for what's deliberately
 NOT covered this way — the JWKS/ES256 path requires a live Supabase project). Middleware
 is tested via Hono's `app.request()` in-memory contract-test pattern (`test/middleware.test.ts`),
 not a real HTTP server.
+
+
+## Deployment package
+
+From the repository root, build clinical-core and run
+`python3 apps/api/package_edge.py <new-output-directory>`. The isolated
+package contains the function, dependency lock, and frozen clinical artifacts.
+The manual workflow selects staging on `test` or production on `main` and
+requires the full revision SHA. Review target project references, environment
+credentials and staging evidence before dispatch. See the
+[cutover runbook](../../docs/DEPLOYMENT_RUNBOOK.md#edge-backend-cutover).

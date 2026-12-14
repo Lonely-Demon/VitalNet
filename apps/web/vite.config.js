@@ -3,13 +3,20 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { VitePWA } from 'vite-plugin-pwa'
 import path from 'path'
+import { validateApiRouting } from './src/api/base.js'
 
 export default defineConfig({
   resolve: {
-    alias: { '@': path.resolve(__dirname, './src') },
+    alias: { '@': path.resolve(import.meta.dirname, './src') },
   },
 
   plugins: [
+    {
+      name: 'validate-api-routing',
+      configResolved(config) {
+        validateApiRouting(config.env)
+      },
+    },
     react(),
     tailwindcss(),
     VitePWA({

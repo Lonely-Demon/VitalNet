@@ -75,16 +75,96 @@ def test_groq_rate_limit_falls_through_to_gemini(monkeypatch):
     )
     monkeypatch.setattr(llm, "_groq_client", rate_limited_client)
     monkeypatch.setattr(llm, "_gemini_configured", True)
+    monkeypatch.setattr(llm.settings, "environment", "development")
+    monkeypatch.setattr(llm.settings, "gemini_synthetic_dev_enabled", True)
 
-    gemini_response = SimpleNamespace(text=json.dumps({"answer": "From Gemini.", "grounded": True}))
-    mock_model = SimpleNamespace(generate_content_async=AsyncMock(return_value=gemini_response))
-
-    import google.generativeai as genai
-    monkeypatch.setattr(genai, "GenerativeModel", lambda **kwargs: mock_model)
+    monkeypatch.setattr(
+        llm, "_gemini_text",
+        AsyncMock(return_value=json.dumps({"answer": "From Gemini.", "grounded": True})),
+    )
 
     result = asyncio.run(llm.generate_protocol_answer("When is the first ANC visit?"))
 
     assert result == {"answer": "From Gemini.", "grounded": True, "generated": True}
+
+
+def test_gemini_disabled_without_explicit_synthetic_development_opt_in(monkeypatch):
+    monkeypatch.setattr(llm, "_groq_client", None)
+    monkeypatch.setattr(llm, "_gemini_configured", True)
+    monkeypatch.setattr(llm.settings, "environment", "development")
+    monkeypatch.setattr(llm.settings, "gemini_synthetic_dev_enabled", False)
+    gemini = AsyncMock(return_value=json.dumps({"answer": "should not run", "grounded": True}))
+    monkeypatch.setattr(llm, "_gemini_text", gemini)
+
+    result = asyncio.run(llm.generate_protocol_answer("When is the first ANC visit?"))
+
+    assert result["generated"] is False
+    gemini.assert_not_called()
+
+
+def test_patient_context_excludes_location_and_all_current_and_prior_free_text():
+    context = llm._build_patient_context(
+        {
+            "location": "ClinicSynthetic42",
+            "chief_complaint": "CurrentNarrativeSynthetic43",
+            "complaint_duration": "DurationSynthetic44",
+            "observations": "ObservationSynthetic45",
+            "known_conditions": "ConditionSynthetic46",
+            "current_medications": "MedicationSynthetic47",
+            "patient_name": "NameSynthetic48",
+            "patient_id": "PatientIdSynthetic49",
+            "symptoms": ["chest_pain", "IdentifierSynthetic50"],
+        },
+        {
+            "triage_level": "URGENT", "confidence_score": 0.8, "risk_driver": "fever",
+            "prior_visits": [{
+                "triage_level": "ROUTINE", "chief_complaint": "PriorNarrativeSynthetic51",
+                "created_at": "2026-01-01", "bp_systolic": 120,
+            }],
+        },
+    )
+    for identifier in (
+        "ClinicSynthetic42", "CurrentNarrativeSynthetic43", "DurationSynthetic44",
+        "ObservationSynthetic45", "ConditionSynthetic46", "MedicationSynthetic47",
+        "NameSynthetic48", "PatientIdSynthetic49", "IdentifierSynthetic50",
+        "PriorNarrativeSynthetic51",
+    ):
+        assert identifier not in context
+    assert "chest_pain" in context
+    assert "Prior Visit" in context
+
+
+def test_gemini_rest_adapter_uses_header_and_json_contract(monkeypatch):
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"candidates": [{"content": {"parts": [{"text": "{}"}]}}]}
+
+    class Client:
+        def __init__(self, **kwargs):
+            captured["timeout"] = kwargs["timeout"]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers, json):
+            captured.update(url=url, headers=headers, payload=json)
+            return Response()
+
+    monkeypatch.setattr(llm.settings, "gemini_api_key", "synthetic-key")
+    import httpx
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    assert asyncio.run(llm._gemini_text("gemini-2.5-flash", "system", "context")) == "{}"
+    assert captured["headers"]["x-goog-api-key"] == "synthetic-key"
+    assert "?key=" not in captured["url"]
+    assert captured["payload"]["generationConfig"]["responseMimeType"] == "application/json"
 
 
 def test_all_tiers_failing_returns_canned_fallback(monkeypatch):

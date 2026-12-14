@@ -40,7 +40,7 @@ export function useLocalTriage() {
         return await runTriage(formData)
       } catch (err) {
         console.warn('[VitalNet] Local triage failed:', err)
-        return null
+        return { triageLevel: null, isLocal: true, modelUnavailable: true, classificationError: true, contraindicationFlags: [], firedRules: [] }
       }
     },
     []

@@ -36,7 +36,7 @@ from typing import Optional, Tuple
 
 import httpx
 from fastapi import Depends, Header, HTTPException, status
-from jose import jwk, jwt, JWTError
+import jwt
 
 from app.core.config import settings
 from app.core.database import supabase_anon, get_supabase_for_user, extract_bearer_token
@@ -93,13 +93,13 @@ def _decode_local(token: str) -> Optional[dict]:
             audience=AUDIENCE,
             options={"verify_aud": True, "verify_exp": True},
         )
-    except JWTError:
+    except jwt.PyJWTError:
         return None
 
 
 def _verify_token(token: str) -> dict:
     """
-    Return the validated JWT payload, or raise JWTError / Exception on failure.
+    Return the validated JWT payload, or raise PyJWT / upstream exceptions.
     Tries local HS256 verification first (fast), falls back to network.
     """
     if settings.jwt_local_verification:
@@ -131,7 +131,7 @@ def _verify_token(token: str) -> dict:
             audience=AUDIENCE,
             options={"verify_aud": True, "verify_exp": True},
         )
-    except JWTError:
+    except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid authentication token")
 
 
@@ -266,7 +266,7 @@ def verify_sub_for_rate_limit(token: str) -> str | None:
         kid = header.get("kid")
         for key_data in jwks_data.get("keys", []):
             if key_data.get("kid") == kid or kid is None:
-                public_key = jwk.construct(key_data)
+                public_key = jwt.PyJWK.from_dict(key_data).key
                 verified_claims = jwt.decode(
                     token,
                     public_key,
@@ -275,6 +275,6 @@ def verify_sub_for_rate_limit(token: str) -> str | None:
                     options={"verify_aud": True, "verify_exp": True},
                 )
                 return verified_claims.get("sub")
-    except (JWTError, Exception):
+    except Exception:
         pass
     return None
