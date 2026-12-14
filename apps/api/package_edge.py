@@ -34,7 +34,7 @@ def package(destination: Path) -> None:
     config = json.loads((SOURCE / "deno.json").read_bytes())
     original_types = CORE / "index.d.ts"
     config["imports"]["@vitalnet/clinical-core"] = "./clinical-core/index.js"
-    (function / "deno.json").write_text(json.dumps(config, indent=2) + "\n")
+    (function / "deno.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     shutil.copyfile(SOURCE / "deno.lock", function / "deno.lock")
 
     # Keep the CLI upload inside the function directory, including any
@@ -43,13 +43,13 @@ def package(destination: Path) -> None:
         if path.name.endswith(".test.ts"):
             continue
         relative = path.relative_to(SOURCE)
-        content = path.read_text()
+        content = path.read_text(encoding="utf-8")
         output = function / relative
-        old_types = os.path.relpath(original_types, path.parent)
-        new_types = os.path.relpath(core / "index.d.ts", output.parent)
+        old_types = os.path.relpath(original_types, path.parent).replace("\\", "/")
+        new_types = os.path.relpath(core / "index.d.ts", output.parent).replace("\\", "/")
         content = content.replace(old_types, new_types)
         output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(content)
+        output.write_text(content, encoding="utf-8")
 
 
 if __name__ == "__main__":

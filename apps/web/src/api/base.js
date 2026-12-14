@@ -34,7 +34,12 @@ export function validateApiRouting(env) {
     throw new Error('Use an HTTPS API base URL without credentials, query parameters or fragment')
   }
   if (backend === 'edge') {
-    const project = new URL(env.VITE_SUPABASE_URL)
+    let project
+    try {
+      project = new URL(env.VITE_SUPABASE_URL)
+    } catch {
+      throw new Error('Edge mode requires a valid absolute VITE_SUPABASE_URL')
+    }
     if (url.origin !== project.origin || url.pathname.replace(/\/+$/, '') !== '/functions/v1/api') {
       throw new Error('VITE_EDGE_API_BASE_URL must point to /functions/v1/api on the configured Supabase project')
     }
