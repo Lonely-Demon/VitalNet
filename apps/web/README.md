@@ -141,3 +141,15 @@ project, Root Directory must be `apps/web`; its project-level Build Command
 must build `@vitalnet/clinical-core` before this package. See
 [Repository status](../../docs/REPOSITORY_STATUS.md) and the root README for the exact command and
 for the distinction between Preview/Pre-Production and Production.
+
+### Example Edge-only build environment
+
+```dotenv
+VITE_SUPABASE_URL=https://your-ref.supabase.co
+VITE_SUPABASE_ANON_KEY=your_public_anon_key
+VITE_API_BACKEND=edge
+VITE_EDGE_API_BASE_URL=https://your-ref.supabase.co/functions/v1/api
+```
+
+Rebuild after changing the target. Keep provider keys, the service role key,
+`GEMINI_SYNTHETIC_DEV_ENABLED` and `EXTERNAL_PATIENT_TEXT_ENABLED` on the servers.
