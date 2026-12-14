@@ -490,3 +490,49 @@ Deno.test("SMS intake returns a retryable failure if storage rejects the stub", 
     globalThis.fetch = original;
   }
 });
+
+import { SignJWT } from "jose";
+
+Deno.test("submission rejects a different client_id before replaying a previous event", async () => {
+  const secret = "synthetic-signing-key-of-at-least-32-bytes";
+  initTestConfig({ supabaseJwtSecret: secret });
+  const token = await new SignJWT({ sub: crypto.randomUUID() }).setAudience("authenticated")
+    .setExpirationTime("1h").setProtectedHeader({ alg: "HS256" }).sign(new TextEncoder().encode(secret));
+  const original = globalThis.fetch;
+  let lookups = 0;
+  globalThis.fetch = (input) => {
+    const path = new URL(input instanceof Request ? input.url : input).pathname;
+    if (path.endsWith("/fn_rate_limit")) return Promise.resolve(Response.json(true));
+    if (path.endsWith("/profiles")) {
+      return Promise.resolve(Response.json({ role: "asha_worker", facility_id: "local", is_active: true }));
+    }
+    lookups++;
+    return Promise.resolve(Response.json({ response: { id: "prior" } }));
+  };
+  try {
+    const res = await cases.request("/api/submit", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "X-Event-Id": crypto.randomUUID(),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        client_id: crypto.randomUUID(),
+        patient_name: "Synthetic",
+        patient_age: 41,
+        patient_sex: "male",
+        chief_complaint: "Headache",
+        complaint_duration: "1 day",
+        location: "Test",
+        consent_captured: true,
+        symptoms: [],
+      }),
+    });
+    assertEquals(await res.json(), { detail: "X-Event-Id must match client_id" });
+    assertEquals(res.status, 400);
+    assertEquals(lookups, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

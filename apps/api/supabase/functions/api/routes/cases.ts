@@ -33,7 +33,8 @@ import { classifySubmission, TRIAGE_MODEL_VERSION } from "../_shared/model.ts";
 import { buildPaediatricAdvisory } from "../_shared/paediatric.ts";
 import type { AppEnv } from "../_shared/types.ts";
 
-export const cases = new Hono<AppEnv>();
+type CaseEnv = AppEnv & { Variables: { intake: ReturnType<typeof intakeFormSchema.parse> } };
+export const cases = new Hono<CaseEnv>();
 
 cases.onError((err, c) => {
   if (err instanceof HttpError) {
@@ -149,9 +150,7 @@ cases.post(
   "/api/submit",
   rateLimit(20, 60),
   requireRole("asha_worker", "admin"),
-  idempotent("case.submit"),
-  async (c) => {
-    const user = c.get("user");
+  async (c, next) => {
     const rawBody = await readJsonBody(c);
     const parsed = intakeFormSchema.safeParse(rawBody);
     if (!parsed.success) {
@@ -159,8 +158,23 @@ cases.post(
       for (const issue of parsed.error.issues) errors[issue.path.join(".")] = issue.message;
       throw new HttpError(400, JSON.stringify({ detail: "Validation failed", errors }));
     }
-    const form = parsed.data;
-
+    // The outbox treats any successful replay as confirmation of this
+    // case. Match both identifiers before looking up a stored response.
+    const eventId = c.req.header("X-Event-Id");
+    if (eventId) {
+      const id = parseUuid(eventId, "X-Event-Id");
+      if (parsed.data.client_id && parsed.data.client_id.toLowerCase() !== id) {
+        throw new HttpError(400, "X-Event-Id must match client_id");
+      }
+      parsed.data.client_id = id;
+    }
+    c.set("intake", parsed.data);
+    await next();
+  },
+  idempotent("case.submit"),
+  async (c) => {
+    const form = c.get("intake");
+    const user = c.get("user");
     const role = user.resolvedRole;
     const facilityId = user.resolvedFacilityId;
     if (role === "asha_worker" && !facilityId) {
