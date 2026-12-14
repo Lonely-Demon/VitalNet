@@ -98,8 +98,11 @@ replayed the observed gaps and exercised restricted roles. The
 
 The whole-app candidate uses the frozen hybrid triage path. Reconcile the
 recorded database drift and apply reviewed migrations through phase 58.
-Confirm `edge_contract_ready()` returns true as `anon`, then run the
-staging workflow on `test` with the exact revision SHA. Deploy the Edge
+Run the read-only preflight [edge_preflight.sql](../tools/release/edge_preflight.sql)
+(which verifies phases 57–58 and executes `edge_contract_ready()` as `anon`,
+alongside [workflow_preflight.sql](../backend/supabase/workflow_preflight.sql) for
+phase 55–56 referral/workflow prerequisites), then run the staging workflow
+on `test` with the exact revision SHA. Deploy the Edge
 function and validate it before rebuilding the web frontend in Edge mode.
 
 1. On isolated staging, verify real project JWTs, CORS, synthetic submission

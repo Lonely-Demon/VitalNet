@@ -36,6 +36,7 @@ on:
       - "backend/supabase/ci_rls_regression_check.sql"
       - "backend/supabase/ci_referral_check.sql"
       - "backend/supabase/workflow_preflight.sql"
+      - "tools/release/**"
       - ".github/workflows/db-schema-drift.yml"
   schedule:
     - cron: "23 5 * * 1" # weekly, Monday
@@ -124,6 +125,9 @@ jobs:
         run: |
           ready=$(psql "$DB_URL" -X -v ON_ERROR_STOP=1 -qAt -c 'SET ROLE anon' -c 'SELECT public.edge_contract_ready()')
           test "$ready" = t
+
+      - name: Run Edge database preflight script
+        run: psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f tools/release/edge_preflight.sql
 
       - name: Compute replayed schema fingerprint
         run: |

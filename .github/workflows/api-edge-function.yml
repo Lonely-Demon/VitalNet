@@ -82,6 +82,7 @@ jobs:
       - name: Verify clinical model and packaged Edge entrypoint
         id: package
         run: |
+          python3 -m unittest apps/api/test_package_edge.py
           python3 tools/training/validate_tree_bundle.py
           python3 apps/api/package_edge.py "$RUNNER_TEMP/edge-release"
           cd "$RUNNER_TEMP/edge-release/supabase/functions/api"
