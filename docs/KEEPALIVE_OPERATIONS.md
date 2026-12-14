@@ -30,13 +30,15 @@ The workflows are scheduled from the repository’s default branch. Repository c
 | `SUPABASE_URL` | Repository secret | Production project URL: `https://dlchgyndumbckprkyjrq.supabase.co` |
 | `SUPABASE_ANON_KEY` | Repository secret | Production anonymous/publishable key |
 
-The Render workflow in this dev-only correction uses the canonical preproduction URL directly and does not require a secret or variable. The production Render service is intentionally absent.
+The Render workflow uses the preproduction URL directly and requires no secret or variable. It retries up to three times with a 30-second maximum per request. The scheduled default-branch run and the manual workflow dispatch use the same target.
 
 The anonymous Supabase keys are the least-privilege choice for this read-only request. Do not replace them with `SUPABASE_SERVICE_ROLE_KEY`; a service-role key is broader than necessary and would increase the impact of an accidental workflow or log exposure.
 
 ## Verification
 
 A successful Render keep-alive run must report an HTTP status from 200 through 399 for the preproduction `/api/health` endpoint. A successful Supabase run must report an HTTP status from 200 through 399 for each project. The Actions step discards response bodies and logs only the target name and HTTP status.
+
+A Supabase matrix entry with incomplete configuration skips and can leave the job green. Check the individual step output for an actual HTTP status from each project. The December preproduction timeout followed by HTTP 200 was an independent liveness check. [Preproduction evidence](PREPRODUCTION_EVIDENCE.md)
 
 A health response demonstrates liveness only. It does not verify authentication, RLS correctness, migrations, triage correctness, LLM behavior, push notifications, or clinical safety. A successful database request demonstrates database reachability/activity only; it does not validate the application’s data-access policies.
 

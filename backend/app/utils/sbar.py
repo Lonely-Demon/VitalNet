@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 
 
-SBAR_VERSION = "sbar.v1"
+SBAR_VERSION = "sbar.v2"
 
 
 def _value(value: object, fallback: str = "Not recorded") -> str:
@@ -23,7 +23,13 @@ def _vitals(case: Mapping[str, object]) -> str:
     for label, first, second, unit in fields:
         if first is None and second is None:
             continue
-        if second is not None:
+        if label == "BP" and first is not None and second is not None:
+            values.append(f"{label} {first}/{second} {unit}")
+        elif label == "BP" and first is None:
+            values.append(f"BP diastolic {second} {unit}")
+        elif label == "BP":
+            values.append(f"BP systolic {first} {unit}")
+        elif second is not None:
             values.append(f"{label} {first}/{second} {unit}")
         else:
             values.append(f"{label} {first} {unit}")

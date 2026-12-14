@@ -56,14 +56,11 @@ jobs:
       - name: Install pip-audit
         run: python -m pip install --no-cache-dir pip-audit==2.10.1
       - name: Audit Python dependency manifests
-        # GHSA-wj6h-64fc-37mp affects ECDSA signing/key generation. VitalNet
-        # uses this transitive package only through JWT verification; the
-        # advisory has no upstream fix. Any additional finding must fail CI.
+        # Any dependency advisory must fail CI; Python JWT handling uses PyJWT.
         run: >-
           pip-audit --strict
           -r backend/requirements.txt
           -r backend/requirements-train.txt
-          --ignore-vuln GHSA-wj6h-64fc-37mp
 
   lint-backend:
     runs-on: ubuntu-latest
@@ -102,10 +99,10 @@ jobs:
           fetch-depth: 1
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
-          node-version: '20'
+          node-version: '24.x'
       - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2 # v4.0.0
         with:
-          version: '9'
+          version: '9.15.9'
       - name: Install workspace deps (no install scripts)
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: clinical-core tests
@@ -143,10 +140,10 @@ jobs:
           fetch-depth: 1
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
-          node-version: '20'
+          node-version: '24.x'
       - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2 # v4.0.0
         with:
-          version: '9'
+          version: '9.15.9'
       - name: Install workspace deps (no install scripts)
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build clinical-core (workspace dependency, not auto-built by --ignore-scripts)
@@ -159,13 +156,23 @@ jobs:
         run: pnpm --filter @vitalnet/clinical-core run build
       - name: Install Playwright's Chromium
         run: pnpm --filter @vitalnet/web exec playwright install --with-deps chromium
-      - name: Run axe-core accessibility suite
-        run: pnpm --filter @vitalnet/web exec playwright test tests/a11y.spec.js
+      - name: Run accessibility, referral, connectivity and offline browser checks
+        run: pnpm --filter @vitalnet/web exec playwright test tests/a11y.spec.js tests/history-reconciliation.spec.js tests/locale_manifest.spec.js tests/connectivity.spec.js tests/referral-capacity.spec.js tests/offline_queue_measurement.spec.js
         env:
           CI: true
           VITE_SUPABASE_URL: https://example.supabase.co
           VITE_SUPABASE_ANON_KEY: ci-placeholder-anon-key
           VITE_API_BASE_URL: http://localhost:8000
+      - name: Verify Edge-only browser build and workflow
+        run: |
+          pnpm --filter @vitalnet/web build
+          pnpm --filter @vitalnet/web exec playwright test tests/referral-capacity.spec.js tests/offline_queue_measurement.spec.js
+        env:
+          CI: true
+          VITE_API_BACKEND: edge
+          VITE_EDGE_API_BASE_URL: https://example.supabase.co/functions/v1/api
+          VITE_SUPABASE_URL: https://example.supabase.co
+          VITE_SUPABASE_ANON_KEY: ci-placeholder-anon-key
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         if: failure()
         with:
@@ -188,7 +195,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install --no-cache-dir -r backend/requirements.txt
-          pip install --no-cache-dir pytest==8.3.4 pytest-asyncio==0.24.0 httpx==0.27.2
+          pip install --no-cache-dir pytest==8.3.4 pytest-asyncio==0.24.0 sqlparse==0.6.1
       - name: Run Pytest
         # test_e2e.py is an integration test needing a live server + real
         # Supabase project — excluded here. tests/conftest.py supplies
@@ -213,10 +220,10 @@ jobs:
           fetch-depth: 1
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
-          node-version: '20'
+          node-version: '24.x'
       - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2 # v4.0.0
         with:
-          version: '9'
+          version: '9.15.9'
       - name: Install workspace deps (no install scripts)
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: clinical-core tests
@@ -248,10 +255,10 @@ jobs:
           python-version: '3.13'
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
-          node-version: '20'
+          node-version: '24.x'
       - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2 # v4.0.0
         with:
-          version: '9'
+          version: '9.15.9'
       - name: Generate backend SBOM (CycloneDX)
         run: |
           python -m pip install --upgrade pip

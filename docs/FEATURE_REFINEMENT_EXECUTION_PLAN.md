@@ -6,6 +6,9 @@
 
 > **Health-safety notice:** VitalNet remains a clinical decision-support prototype, not clinically validated software. Any implementation that changes clinical data interpretation or escalation semantics requires qualified clinical governance before it can influence production triage.
 
+For the subsequent referral reliability changes and current rollout status,
+see the [API reference](API_REFERENCE.md) and [preproduction findings](PREPRODUCTION_EVIDENCE.md).
+
 ## 1. Objective and interpretation of the five workstreams
 
 This plan interprets the user-approved five workstreams as follows:

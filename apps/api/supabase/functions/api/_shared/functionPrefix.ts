@@ -12,7 +12,9 @@
 
 export function stripFunctionPrefix(req: Request): Request {
   const url = new URL(req.url);
-  const stripped = url.pathname.replace(/^\/functions\/v1\/api(?=\/|$)/, "") || "/";
+  // Hosted gateways may have removed /functions/v1 already.
+  const stripped = url.pathname.replace(/^\/(?:functions\/v1\/api(?=\/|$)|api(?=\/api\/))/, "") || "/";
   if (stripped === url.pathname) return req;
-  return new Request(new URL(stripped + url.search, url), req);
+  url.pathname = stripped;
+  return new Request(url, req);
 }

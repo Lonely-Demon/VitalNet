@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { v4 as uuidv4 } from 'uuid'
 import { TriangleAlert, QrCode } from 'lucide-react'
-import { submitCase } from '../lib/api'
+import { submitCase, processQueue } from '../lib/api'
 import { useToast } from '../components/ToastProvider'
 import { useAuth } from '../store/authStore'
 import { useLocalTriage } from '../hooks/useLocalTriage'
@@ -156,6 +156,8 @@ export default function IntakeForm() {
   const [historyLookup, setHistoryLookup] = useState(null)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [qrModalOpen, setQrModalOpen] = useState(false)
+  const [draftRecovery, setDraftRecovery] = useState(false)
+  const [queueSyncing, setQueueSyncing] = useState(false)
 
   const { profile } = useAuth()
   const { showToast } = useToast()
@@ -167,43 +169,36 @@ export default function IntakeForm() {
   // another worker's form before the profile resolves. Null ⇒ no draft
   // persistence until the profile is known (see useDraftSave).
   const { loadDraft, saveDraft, clearDraft } = useDraftSave(profile?.id ?? null)
-  const loadedDraftOwnerRef = useRef(null)
   const profileId = profile?.id ?? null
-
-  // Load draft once profile id resolves, and reset on worker switch/logout (BUG-60)
+  const [draftOwner, setDraftOwner] = useState(null)
+  const draftReady = Boolean(profileId && draftOwner === profileId)
   useEffect(() => {
-    if (!profileId) {
-      if (loadedDraftOwnerRef.current) {
-        setForm(emptyForm)
-        loadedDraftOwnerRef.current = null
-      }
-      return
-    }
-    if (loadedDraftOwnerRef.current === profileId) return
-    loadedDraftOwnerRef.current = profileId
     let mounted = true
+    setDraftOwner(null)
+    setDraftRecovery(false)
+    setForm(emptyForm)
+    if (!profileId) return
     loadDraft().then(draft => {
-      if (mounted) {
-        if (draft) {
-          setForm(draft)
-          showToast('Restored unsaved draft', 'info')
-        } else {
-          setForm(emptyForm)
-        }
-      }
-    }).catch(console.error)
+      if (!mounted || !draft) return
+      setForm(draft)
+      showToast('Restored unsaved draft', 'info')
+    }).catch(() => {
+      if (mounted) setDraftRecovery(true)
+    }).finally(() => {
+      if (mounted) setDraftOwner(profileId)
+    })
     return () => { mounted = false }
   }, [profileId, loadDraft, showToast])
 
   // Auto-save draft on form change (debounced 1s)
   useEffect(() => {
-    if (form === emptyForm) return
+    if (form === emptyForm || draftRecovery || !draftReady) return
     const timer = setTimeout(() => {
       saveDraft(form).catch(console.error)
     }, 1000)
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [form])
+  }, [form, draftRecovery, draftReady, saveDraft])
 
   const handleChange = (e) => {
     const { name, value } = e.target
@@ -269,6 +264,7 @@ export default function IntakeForm() {
 
   const handleSubmit = async (e) => {
     if (e?.preventDefault) e.preventDefault()
+    if (draftRecovery || !draftReady) return
     setError(null)
     setFieldErrors({})
     setLocalResult(null)
@@ -327,7 +323,8 @@ export default function IntakeForm() {
       await cachePatientVisit({
         ...payload,
         patient_key: patientKey,
-        triage_level: local?.triageLevel || 'ROUTINE',
+        triage_level: data.queued ? (local?.triageLevel || null) : (data.triage_level || data.triageLevel || null),
+        triage_source: data.queued ? (local?.triageLevel ? 'provisional' : 'pending') : 'server',
         client_id: data.client_id,
       }, profile?.id).catch(() => {})
 
@@ -405,6 +402,7 @@ export default function IntakeForm() {
                       {t('intakeForm.preliminary.pendingBadge')}
                     </span>
                   )}
+                  {offlineTriage.classificationError && <p role="alert" className="text-sm text-urgent mt-2">{t('intakeForm.preliminary.classificationUnavailable')}</p>}
                   {offlineTriage.lowConfidence && (
                     <p className="text-xs text-urgent mt-2 font-mono">{t('intakeForm.result.lowConfidenceShort')}</p>
                   )}
@@ -477,9 +475,16 @@ export default function IntakeForm() {
     <form onSubmit={handleSubmit} className="max-w-xl mx-auto p-6 md:p-8 mt-6 mb-20 bg-surface shadow-card border border-leaf/40 rounded-xl hover:shadow-card-hover transition-shadow duration-300 relative pb-32">
       <h1 className="text-2xl font-display font-bold text-text tracking-tight mb-8 text-center">{t('intakeForm.title')}</h1>
 
+      {draftRecovery && (
+        <div role="alert" className="bg-urgent/10 border border-urgent/30 text-urgent px-4 py-3 rounded-md mb-4 text-sm">
+          {t('intakeForm.errors.draftUnreadable')}
+          <button type="button" className="ml-2 underline font-semibold" onClick={async () => { await clearDraft(); setDraftRecovery(false); setForm(emptyForm) }}>{t('intakeForm.actions.clearUnreadableDraft')}</button>
+        </div>
+      )}
       {error && (
         <div role="alert" aria-live="assertive" className="bg-emergency/10 border border-emergency/30 text-emergency px-4 py-3 rounded-md mb-4 text-sm">
           {error}
+          {error === t('intakeForm.errors.queueFull') && <button type="button" disabled={queueSyncing} onClick={async () => { setQueueSyncing(true); try { await processQueue() } finally { setQueueSyncing(false) } }} className="ml-2 underline font-semibold">{queueSyncing ? t('intakeForm.actions.syncing') : t('intakeForm.actions.syncPending')}</button>}
         </div>
       )}
 
@@ -609,7 +614,7 @@ export default function IntakeForm() {
                 {historyLookup.cases.slice(0, 5).map(c => (
                   <li key={c.id || c.client_id || c.created_at} className="flex items-center justify-between text-text3">
                     <span>{new Date(c.created_at).toLocaleDateString()} — {c.chief_complaint}</span>
-                    <span className={`ml-2 px-2 py-0.5 rounded-pill text-[10px] font-bold font-mono ${BADGE_COLORS[c.triage_level] || ''}`}>{c.triage_level}</span>
+                    <span className={`ml-2 px-2 py-0.5 rounded-pill text-[10px] font-bold font-mono ${BADGE_COLORS[c.triage_level] || ''}`}>{c.triage_level || t('intakeForm.preliminary.pendingBadge')}{c.triage_source === 'provisional' ? ' · provisional' : ''}</span>
                   </li>
                 ))}
               </ul>
@@ -817,7 +822,7 @@ export default function IntakeForm() {
       <div className="fixed sm:absolute bottom-0 left-0 right-0 sm:left-auto sm:right-auto sm:w-full p-4 bg-surface sm:bg-transparent border-t border-surface3 sm:border-none shadow-[0_-4px_10px_rgba(0,0,0,0.1)] sm:shadow-none z-20">
         <button
           type="submit"
-          disabled={loading}
+          disabled={loading || draftRecovery || !draftReady}
           className="w-full bg-forest text-white py-4 rounded-pill font-bold text-lg shadow-btn hover:shadow-card-hover disabled:opacity-75 disabled:cursor-wait transition-all duration-200 active:scale-[0.98] cursor-pointer flex justify-center items-center min-h-[56px]"
         >
           {loading ? <span className="animate-pulse">{t('intakeForm.actions.analyzing')}</span> : t('intakeForm.actions.submit')}

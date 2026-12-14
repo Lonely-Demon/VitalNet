@@ -2,6 +2,10 @@
   "name": "vitalnet",
   "private": true,
   "version": "0.1.0",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
   "type": "module",
   "scripts": {
     "dev:web": "pnpm --filter @vitalnet/web dev",
@@ -9,7 +13,8 @@
     "test:core": "pnpm --filter @vitalnet/clinical-core test",
     "build:core": "pnpm --filter @vitalnet/clinical-core build",
     "security:check-actions": "python tools/ci/check_action_pins.py",
-    "test": "pnpm -r test"
+    "test": "pnpm -r test && pnpm --filter @vitalnet/web test:unit && pnpm run test:training-smoke",
+    "test:training-smoke": "pnpm --filter @vitalnet/clinical-core run build && python tools/training/smoke_test.py"
   },
   "devDependencies": {
     "typescript": "^5.7.0"

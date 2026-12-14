@@ -30,10 +30,10 @@ The model-vs-rule ablation (`tools/training/ablation_model_vs_rule.py`,
   including two-tier EMERGENCY→ROUTINE drops in the 60k-sample run; 130 of
   16,264 rule-EMERGENCY cases (0.80%) ship below EMERGENCY — each an
   **unvalidated** de-escalation.
-- Independently, `packages/clinical-core/test/conformance/report.md`
-  quantifies exactly what adopting `rules_first` would change relative to
-  today's production behaviour: **88/10,000 (0.88%) tier changes**, 51 of
-  them EMERGENCY→URGENT.
+- The synthetic conformance study historically found 88 tier changes in
+  10,000 cases, including 51 EMERGENCY-to-URGENT changes. The current
+  checked-in replay has 15 changes in 2,000 cases, including nine in that
+  direction. See [cohort provenance](evaluation/CONFORMANCE_PROVENANCE.md).
 
 There is no ground truth to justify those de-escalations, and an opaque model
 is not clinician-reviewable. So the model should not be allowed to set a tier
@@ -165,10 +165,9 @@ additive rule misses — remains **unvalidated**; §3b's logging is exactly what
 would let that be tested empirically once real data exists, rather than
 assumed either way.
 
-Separately: `rules_first` increases over-triage relative to today's
-production path (35/10,000 upgraded per the conformance report) — the safe
-direction, but with real costs (clinician load, alarm fatigue — itself a
-hazard, `CLINICAL_RISK_MANAGEMENT.md` H3). `evaluate_on_real.py` measures
+The historical 10,000-case replay also recorded 35 upward tier changes.
+Upward changes can increase clinician load and alarm fatigue. See
+[hazard H3](CLINICAL_RISK_MANAGEMENT.md). `evaluate_on_real.py` measures
 this precisely on real data when available, rather than leaving it a guess.
 
 ## 7. Recommendation

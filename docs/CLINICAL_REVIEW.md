@@ -75,34 +75,42 @@ addendum) — checking that `triageClassifier.js` still says `mode: 'hybrid'`
 is part of what a reviewer confirms before signing off below, not a
 one-time fix to forget about.
 
+**Cohort provenance.** The [engineering replay](evaluation/CONFORMANCE_PROVENANCE.md)
+reconciled the current 2,000-case fixture and the historical 10,000-case
+cohort as separate runs. The [clinical readiness gates](CLINICAL_READINESS_GATES.md)
+record the committed fixture, model bundle, seed and hashes. A clinician
+review still requires a selected, matched review packet and a named
+approval decision.
+
 **What changed**: `docs/DECISIONS.md` §33 made the deterministic rules
 engine authoritative over `triage_level`, replacing the current live
 design where the trained model is primary (wrapped by a safety net and
-NEWS2 floor). Verified: **100.000% agreement** between clinical-core in
-`hybrid` mode (reproducing today's exact production logic) and the live
-Python backend, on 10,000 synthetic patients — proof the TypeScript port
-changed nothing. Separately measured: replaying the same 10,000 patients
-in `rules_first` mode instead changes the tier on **88/10,000 (0.88%)** —
-35 upgraded, 53 downgraded. Full confusion matrix:
+NEWS2 floor). The currently committed artifact reports **100.000% hybrid
+agreement on 2,000 synthetic patients**; this is an engineering parity check,
+not clinical evidence. Separately, the currently committed rules-first delta
+reports **15/2,000 changed tiers** (6 upgraded, 9 downgraded). These numbers
+supersede neither older cohort runs nor establish which cohort a clinician
+should review. Full matrices:
 `packages/clinical-core/test/conformance/report.md`.
 
-**The specific number that needs a clinician's eyes**: **51 of the 10,000
-patients move from EMERGENCY (today's live model output) to URGENT
-(rules_first)**. This is not evidence of a bug — the model was trained on
+**The specific number requiring clinical review is not yet established**:
+the earlier 51-of-10,000 number does not match the current committed
+2,000-case delta, which has 9 EMERGENCY→URGENT cases. Do not infer those are
+the same sample. The selected cohort and its manifest must be regenerated
+and reconciled before review. A tier change is not itself evidence of a bug —
+the model was trained on
 the rules engine's own labels and is expected to drift from them on
 borderline cases, and the direction (rules engine correcting a model
 over-call) is not obviously the wrong one. But "not obviously wrong" is a
-software engineer's judgment, not a clinical one, and a change that moves
-51-in-10,000 patients out of the EMERGENCY bucket is exactly the class of
-change this whole document exists to gate.
+software engineer's judgment, not a clinical one, and any change that moves
+patients out of the EMERGENCY bucket is exactly the class of change this
+document exists to gate.
 
 **What sign-off requires, concretely**:
-1. A named clinician reviews a representative sample of the 51
-   downgrades — not just the aggregate count — using
-   `packages/clinical-core/test/conformance/report.md`'s "sample of changed
-   cases" (currently the first 20 of the full 88; expand the sample if
-   needed) cross-referenced against the actual patient vectors in
-   `packages/clinical-core/test/conformance/patients_with_python_tier.jsonl`.
+1. A named clinician reviews the complete set of emergency downgrades from
+   one reconciled and versioned cohort, cross-referenced to its synthetic
+   vectors. The currently committed report does not include patient examples;
+   regenerate an appropriate review packet and hashes before sign-off.
 2. The clinician either (a) confirms the downgrades are clinically
    reasonable (the model was over-calling EMERGENCY on cases a human
    reviewer would triage URGENT) and signs off, or (b) identifies a
@@ -123,7 +131,10 @@ must clear before cutover.
 _(Empty. No clinician sign-off has occurred yet — see above.)_
 
 
-## Clinical & Governance Sign-Off: Phase 50 & Phase 52 Protected Surface (ADR §48, CRITICAL-2, MEDIUM-7b)
+## Historical engineering verification for phases 50 and 52
+
+This entry records regression test results for the protected surface.
+The named clinician sign-off for rules-first cutover remains pending.
 - **Date**: 2026-11-05
 - **Findings / ADRs**: `CRITICAL-2` (`resolveEffectiveAge` fractional infant age `age_months / 12`), `ADR §48` (`getUnmeasuredFeatureSet` unmeasured vital attribution suppression), `MEDIUM-7b` (`vercel.json` security headers and `/assets/` & `/models/` SPA rewrite exclusions).
 - **Verification**: `packages/clinical-core/test/engine.test.ts` (48/48 passing) and `backend/tests/test_classifier_safety.py` (9/9 passing).

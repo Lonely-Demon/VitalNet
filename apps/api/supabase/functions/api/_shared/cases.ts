@@ -140,16 +140,12 @@ export async function fetchAuthorizedCase(
   return data as AuthorizedCaseRow;
 }
 
-/**
- * Renders the rules engine's fired-rule audit trail as the human-readable
- * risk_driver string — replaces classifier.py's SHAP-prose generation
- * (_generate_shap_explanation) now that the rules engine, not the model, is
- * authoritative. Strictly more auditable: every clause here is a citable
- * rule id, not a black-box feature attribution.
- */
-export function formatRiskDriver(tier: string, firedRules: readonly FiredRule[]): string {
+/** Describe the decision source without inventing a routine presentation
+ * for a model-directed urgent or emergency case. */
+export function formatRiskDriver(tier: string, firedRules: readonly FiredRule[], topFeature?: string): string {
   if (firedRules.length === 0) {
-    return `No escalation rule fired — routine presentation. Classified as ${tier}.`;
+    const factor = topFeature ? ` Leading model feature: ${topFeature.replaceAll("_", " ")}.` : "";
+    return `Model classified this case as ${tier}.${factor}`;
   }
   const parts = firedRules.map((r) => `${r.detail} (${r.citation})`);
   return `${parts.join("; ")}. Classified as ${tier}.`;

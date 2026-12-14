@@ -1,331 +1,114 @@
 # VitalNet Disaster Recovery Runbook
 
-**Document Version**: 1.0  
-**Last Updated**: 2026-03-31  
-**Owner**: DevOps Team  
-**Classification**: CRITICAL - HIPAA Compliance Required
+**Owner** — Unassigned
+**Reviewed** — 2026-12-13
+**Status** — Local synthetic rehearsals passed. Provider recovery,
+application rollback and recovery objectives still require verification.
 
----
+## 1. Recovery objectives
 
-## 1. Recovery Objectives
+| Metric | Target | Maximum tolerance |
+|---|---:|---:|
+| Recovery point objective (RPO) | 1 hour | 4 hours |
+| Recovery time objective (RTO) | 4 hours | 8 hours |
 
-### 1.1 RTO/RPO Targets
+Record the elapsed recovery time and the difference between the last
+committed event and the recovered state during a provider rehearsal. The
+current figures are planning targets.
 
-| Metric | Target | Maximum Tolerance |
-|--------|--------|-------------------|
-| **RPO (Recovery Point Objective)** | 1 hour | 4 hours |
-| **RTO (Recovery Time Objective)** | 4 hours | 8 hours |
+## 2. Verify the environment and backup
 
-### 1.2 Scope
+Confirm account, project reference, service ID, environment, and source
+revision in the relevant provider consoles. Render preproduction is
+historically identified as `vitalnet-preprod-api`. Confirm the production
+FastAPI provider and the Vercel alias assignments before operating.
+[Deployment runbook](DEPLOYMENT_RUNBOOK.md)
 
-This runbook covers disaster recovery procedures for:
-- **Database**: Supabase PostgreSQL (production)
-- **Backend API**: Railway deployment
-- **Frontend**: Vercel deployment
-- **ML Models**: Git LFS versioned artifacts
+- For production, obtain the incident approvals recorded in Appendix A and
+  agree on a window, incident owner, and rollback point.
+- Confirm the Supabase project's backup plan, actual retention and available
+  timestamps in the provider console. Record the backup identifier and where
+  the authorized operator can access it. Backup schedules, PITR eligibility
+  and external exports have no verified inventory in this repository.
+- Preserve the current database and deployment state using the approved
+  backup and secrets storage. Record the result in the incident log.
+- Rehearse restoration in an isolated environment with synthetic records.
+  Compare its metadata and behavior to the intended deployment revision and
+  record the results before an in-place restore.
 
----
+## 3. Repeatable local rehearsals
 
-## 2. Pre-Restore Checklist (MANDATORY)
+- The synthetic fixture restore compares recovered case/event rows and
+  verifies referential integrity in a disposable local cluster.
+  [Local recovery exercise](LOCAL_RECOVERY_EXERCISE.md)
+- PostgreSQL 16 migration replay can reproduce the ten gaps previously
+  observed in preproduction, reconcile those definitions, and exercise RLS
+  and referral follow-up with restricted roles. Run from the repository
+  root as a non-root user with PostgreSQL 16 tools on PATH.
 
-**WARNING**: Failure to complete this checklist may result in **production data loss** or **PHI breach**.
-
-### 2.1 Environment Validation
-
-- [ ] **Confirm Target Environment**: Verify you are restoring to the correct environment
-  - Production restores require **two-person approval** (DevOps Lead + Security Lead)
-  - Staging/Test restores require team lead approval
-- [ ] **Verify Current State**: Document current production state before any restore
   ```bash
-  # Capture current production timestamp
-  curl -s https://api.vitalnet.app/api/health | jq '.timestamp'
-  ```
-- [ ] **Backup Current State**: Create a backup before restoring
-  ```bash
-  # Export current database state (Supabase Dashboard > Database > Backups > Create Backup)
-  # Or via CLI:
-  pg_dump -h db.<SUPABASE_REF>.supabase.co -U postgres -d postgres > pre-restore-backup-$(date +%Y%m%d-%H%M%S).sql
+  bash backend/tests/sql/rehearse_workflow_recovery.sh
   ```
 
-### 2.2 Approval Verification
-
-- [ ] **Production Restore Approval Form** completed (see Appendix A)
-- [ ] **Stakeholder Notification**: All affected teams notified
-  - [ ] Backend team
-  - [ ] Frontend team
-  - [ ] Clinical operations (if PHI affected)
-- [ ] **Maintenance Window**: Scheduled and communicated
-  - [ ] Status page updated
-  - [ ] Users notified (if applicable)
-
-### 2.3 Staging/Test First Policy
-
-**CRITICAL**: All restore procedures MUST be validated in staging/test environment before production.
-
-```bash
-# Step 1: Restore to staging first
-export TARGET_ENV="staging"
-export SUPABASE_URL="https://<staging-ref>.supabase.co"
-
-# Step 2: Verify data integrity
-# Run verification scripts (see Section 5)
-
-# Step 3: Only after staging validation, proceed to production
-export TARGET_ENV="production"
-```
-
----
-
-## 3. Backup Schedule & Locations
-
-### 3.1 Supabase Database
-
-| Backup Type | Frequency | Retention | Location |
-|-------------|-----------|-----------|----------|
-| Point-in-Time Recovery (PITR) | Continuous | 7 days | Supabase Managed |
-| Daily Full Backup | Daily 00:00 UTC | 30 days | Supabase Managed |
-| Weekly Export | Weekly (Sunday) | 90 days | AWS S3 (encrypted) |
-
-### 3.2 Application State
-
-| Component | Backup Method | Location |
-|-----------|---------------|----------|
-| Backend Code | Git (GitHub) | GitHub Repository |
-| Frontend Build | Vercel Auto | Vercel Platform |
-| ML Models | Git LFS | GitHub LFS Storage |
-| Environment Variables | Encrypted Backup | Doppler/1Password |
-
----
-
-## 4. Recovery Procedures
-
-### 4.1 Database Restore (Supabase PITR)
-
-**Use Case**: Data corruption, accidental deletion, ransomware recovery
-
-#### Step 1: Pre-Restore Verification
-
-```bash
-# 4.1.1 Verify you are NOT connected to production
-echo "Current Supabase URL: $SUPABASE_URL"
-if [[ "$SUPABASE_URL" == *"production"* ]]; then
-    echo "ERROR: Production URL detected. Confirm this is intentional."
-    read -p "Type 'CONFIRM' to continue: " confirm
-    if [[ "$confirm" != "CONFIRM" ]]; then
-        echo "Restore aborted."
-        exit 1
-    fi
-fi
-
-# 4.1.2 Check current database state
-psql -h db.<SUPABASE_REF>.supabase.co -U postgres -d postgres -c "SELECT NOW() as current_time, COUNT(*) as case_count FROM case_records;"
-```
-
-#### Step 2: Initiate PITR Restore
-
-1. Navigate to **Supabase Dashboard** > **Database** > **Backups**
-2. Select **Point-in-Time Recovery**
-3. Choose recovery timestamp (must be within 7-day window)
-4. **CRITICAL**: Select target database
-   - For production: Requires approval code from DevOps Lead
-   - For staging: Team lead approval sufficient
-5. Click **Restore** and confirm
-
-#### Step 3: Post-Restore Verification
-
-```bash
-# Verify data integrity
-psql -h db.<SUPABASE_REF>.supabase.co -U postgres -d postgres << EOF
--- Check table counts
-SELECT 'case_records' as table_name, COUNT(*) as row_count FROM case_records
-UNION ALL
-SELECT 'profiles', COUNT(*) FROM profiles
-UNION ALL
-SELECT 'facilities', COUNT(*) FROM facilities;
-
--- Verify latest timestamps
-SELECT MAX(created_at) as latest_case FROM case_records;
-SELECT MAX(updated_at) as latest_profile FROM profiles;
-EOF
-```
-
-### 4.2 Backend Rollback (Railway)
-
-**Use Case**: Bad deployment, regression, service degradation
-
-#### Step 1: Identify Last Known Good Deployment
-
-```bash
-# List recent deployments
-railway deployments --service vitalnet-backend
-
-# Check current deployment status
-railway status --service vitalnet-backend
-```
-
-#### Step 2: Execute Rollback
-
-```bash
-# Rollback to previous deployment
-railway rollback --service vitalnet-backend --deployment-id <LAST_GOOD_ID>
-
-# Or rollback to specific commit
-railway rollback --service vitalnet-backend --commit <COMMIT_SHA>
-```
-
-#### Step 3: Verify Health
-
-```bash
-# Wait for deployment to complete
-sleep 30
-
-# Check health endpoint
-curl -s https://api.vitalnet.app/api/health | jq '.'
-
-# Verify key functionality
-curl -s https://api.vitalnet.app/api/cases?limit=1 | jq '.data[0].id'
-```
-
-### 4.3 Frontend Rollback (Vercel)
-
-**Use Case**: UI regression, broken user flows
-
-#### Step 1: Identify Last Known Good Deployment
-
-```bash
-# List recent deployments
-vercel list --scope vitalnet
-
-# Or via dashboard: https://vercel.com/vitalnet/frontend/deployments
-```
-
-#### Step 2: Execute Rollback
-
-```bash
-# Rollback to previous deployment
-vercel rollback --scope vitalnet
-
-# Or promote a specific deployment
-vercel alias set <DEPLOYMENT_ID>.vitalnet.app vitalnet.app
-```
-
-### 4.4 ML Model Recovery
-
-**Use Case**: Model corruption, classification failures
-
-#### Step 1: Identify Known Good Model Version
-
-```bash
-# List model versions in Git LFS
-git lfs ls-files | grep models
-
-# Check current model hash
-sha256sum backend/models/enhanced_classifier.onnx
-```
-
-#### Step 2: Restore Model
-
-```bash
-# Checkout specific model version
-git checkout <COMMIT_SHA> -- backend/models/
-
-# Or regenerate from known good data
-cd backend
-python scripts/retrain_and_export.py --output models/enhanced_classifier.onnx
-```
-
----
-
-## 5. Verification Commands
-
-### 5.1 Data Integrity Checks
-
-```bash
-#!/bin/bash
-# verify_restore.sh
-
-echo "=== Post-Restore Verification ==="
-
-# 1. Database connectivity
-echo "1. Checking database connectivity..."
-psql -h db.$SUPABASE_REF.supabase.co -U postgres -d postgres -c "SELECT 1;" || exit 1
-
-# 2. Table counts (should be non-zero)
-echo "2. Checking table counts..."
-psql -h db.$SUPABASE_REF.supabase.co -U postgres -d postgres -c "SELECT COUNT(*) FROM case_records;"
-
-# 3. Foreign key integrity
-echo "3. Checking foreign key integrity..."
-psql -h db.$SUPABASE_REF.supabase.co -U postgres -d postgres << EOF
-SELECT 'orphaned cases' as issue, COUNT(*) as count 
-FROM case_records c 
-LEFT JOIN profiles p ON c.submitted_by = p.id 
-WHERE p.id IS NULL;
-EOF
-
-# 4. API health
-echo "4. Checking API health..."
-curl -s https://api.vitalnet.app/api/health | jq '.status'
-
-# 5. Sample case retrieval
-echo "5. Sample case retrieval..."
-curl -s "https://api.vitalnet.app/api/cases?limit=1" | jq '.data[0].id'
-
-echo "=== Verification Complete ==="
-```
-
-### 5.2 Application Health Checks
-
-```bash
-# Backend health
-curl -s https://api.vitalnet.app/api/health | jq '{
-  status: .status,
-  timestamp: .timestamp,
-  environment: .environment
-}'
-
-# Frontend availability
-curl -s -o /dev/null -w "%{http_code}" https://vitalnet.app
-
-# ML endpoint
-curl -s -X POST https://api.vitalnet.app/api/cases/triage \
-  -H "Content-Type: application/json" \
-  -d '{"patient_age": 30, "patient_sex": "male", "symptoms": ["fever"]}' | jq '.triage_level'
-```
-
----
-
-## 6. Rollback Procedures
-
-### 6.1 When to Rollback
-
-Initiate rollback if:
-- Data integrity checks fail
-- API error rate > 5%
-- Latency p99 > 2 seconds
-- Critical functionality broken
-- PHI data corruption detected
-
-### 6.2 Rollback Steps
-
-```bash
-# 1. Stop traffic (if possible)
-# Update load balancer or disable DNS
-
-# 2. Document current state
-echo "Rolling back from $(date)" > rollback-$(date +%Y%m%d-%H%M%S).log
-git rev-parse HEAD >> rollback-$(date +%Y%m%d-%H%M%S).log
-
-# 3. Execute rollback (see Section 4)
-
-# 4. Verify rollback success
-./verify_restore.sh
-
-# 5. Notify stakeholders
-echo "Rollback completed at $(date)" | slack-notify --channel "#incidents"
-```
-
----
+  See the scope and recorded results.
+  [Preproduction evidence](PREPRODUCTION_EVIDENCE.md#local-reconstruction-of-the-ten-gaps)
+- The browser outbox recovery test measures retry after one injected 503.
+  After a provider restore, verify queued events again using synthetic test
+  identities, checking pending items, delivered events, and duplicate
+  submissions across reconnection.
+  [Outbox recovery exercise](SLO.md#synthetic-local-outbox-delivery-and-recovery-exercise)
+
+## 4. Restore or roll back
+
+### Database
+
+Use the provider's available restore procedure and the backup or recovery
+timestamp reviewed in section 2. Exercise it first in the approved isolated
+environment. Use the target database's migration history and catalog metadata
+to confirm the application can start. For the referral release, require zero
+rows from [workflow_preflight.sql](../backend/supabase/workflow_preflight.sql)
+and a true result from `workflow_contract_ready()` under the anonymous role.
+Validate RLS, grants, and a synthetic referral workflow with follow-up before
+restoring service. On synthetic data, compare aggregate record counts to the
+baseline and check event and referral links for missing parents.
+
+### FastAPI and Vercel
+
+Select the last known-good deployment in the verified FastAPI or Vercel
+project. Record its commit and check database compatibility in isolation.
+Phase 55 revokes the legacy follow-up scheduling RPC, so an old FastAPI
+build needs an explicit compatibility rehearsal after that migration. Include
+the frontend's build-time API origins and auth project in the compatibility
+check. Verify the correct deployment and alias after the authorized rollback.
+
+### Model artifacts
+
+Redeploy the known-good reviewed revision with its committed model files.
+Verify `backend/app/ml/models/triage_classifier.pkl` against the checked-in
+SHA-256 and the deployment signature if model signing is configured. The
+tree bundles and feature configurations are committed under
+`apps/web/public/models/` and
+`apps/api/supabase/functions/api/_shared/models/`. Keep the artifact set
+together for the rollback revision. See the [model card](../backend/app/ml/MODEL_CARD.md).
+
+## 5. Verify service before restoring traffic
+
+1. Run the [read-only checks](DEPLOYMENT_RUNBOOK.md#read-only-smoke-checks)
+   against the approved environment and compare the expected commit in the
+   provider console.
+2. In isolated staging, use synthetic identities to exercise submission,
+   case review, one referral and follow-up, and offline retry. Compare status,
+   totals and duplicates to expectations. Record only aggregate evidence.
+3. Confirm deployment and recovery results with the incident owner and
+   record recovery time, known loss, and outstanding checks.
+
+## 6. Incident decision
+
+Treat data corruption, access-control regressions, startup failures and
+critical workflow failure as reasons to stop promotion or pause affected
+traffic and assess rollback. Compare error rates and latency with
+[service targets](SLO.md). Follow the escalation and notification flow in
+[incident response](INCIDENT_RESPONSE.md).
 
 ## 7. Emergency Contacts
 
@@ -377,19 +160,9 @@ Incident Report ID (if applicable): _______________
 
 ---
 
-## Appendix B: Environment Variables Reference
+## Appendix B. Access and credentials
 
-```bash
-# Required for restore operations
-export SUPABASE_URL="https://<ref>.supabase.co"
-export SUPABASE_SERVICE_ROLE_KEY="<key>"  # From secrets manager only
-export RAILWAY_TOKEN="<token>"  # From secrets manager only
-export VERCEL_TOKEN="<token>"  # From secrets manager only
-
-# NEVER store these in plain text files
-# Use: Doppler, 1Password, or Railway/Vercel secrets
-```
-
----
-
-*This document is part of VitalNet's HIPAA compliance requirements. Review quarterly.*
+Use the deployment team's secrets store and provider login for the
+verified environment. Keep tokens, database credentials, and backup
+locations out of Git and incident chat. Record the names of responsible
+operators in the private incident record.

@@ -65,7 +65,11 @@ async function verifyLocalHS256(token: string): Promise<JWTPayload | null> {
   if (!config.supabaseJwtSecret) return null;
   try {
     const secret = new TextEncoder().encode(config.supabaseJwtSecret);
-    const { payload } = await jwtVerify(token, secret, { algorithms: ["HS256"], audience: AUDIENCE });
+    const { payload } = await jwtVerify(token, secret, {
+      algorithms: ["HS256"],
+      audience: AUDIENCE,
+      requiredClaims: ["exp", "sub"],
+    });
     return payload;
   } catch {
     return null;
@@ -74,7 +78,11 @@ async function verifyLocalHS256(token: string): Promise<JWTPayload | null> {
 
 async function verifyRemoteJwks(token: string): Promise<JWTPayload | null> {
   try {
-    const { payload } = await jwtVerify(token, getRemoteJwks(), { audience: AUDIENCE });
+    const { payload } = await jwtVerify(token, getRemoteJwks(), {
+      algorithms: ["ES256", "RS256"],
+      audience: AUDIENCE,
+      requiredClaims: ["exp", "sub"],
+    });
     return payload;
   } catch {
     return null;
@@ -172,17 +180,15 @@ export async function resolveProfile(
 
     const entry: ProfileCacheEntry = {
       checkedAt: now,
-      isActive: data.is_active ?? true,
+      isActive: data.is_active === true,
       role: data.role ?? "",
       facilityId: data.facility_id ?? null,
     };
     setProfileCacheEntry(userId, entry);
     return entry;
   } catch {
-    // Transient failure — do not cache; fall back to last known state if available,
-    // otherwise fail closed (VN-2026-08-VER-05).
-    if (cached) return cached;
-    return { isActive: false, role: "", facilityId: null };
+    // A failed refresh must never extend an expired authorization grant.
+    throw new HttpError(503, "Profile service unavailable");
   }
 }
 
@@ -191,6 +197,7 @@ export async function getCurrentUser(authorization: string | null | undefined): 
   const payload = await verifyToken(token);
 
   const userId = typeof payload.sub === "string" ? payload.sub : undefined;
+  if (!userId) throw new HttpError(401, "Missing token subject");
   let role = "";
   let facilityId: string | null = null;
   if (userId) {

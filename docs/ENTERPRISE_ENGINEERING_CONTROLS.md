@@ -16,8 +16,8 @@ The framework follows the lifecycle orientation of the NIST Secure Software Deve
 |---|---|---|---|
 | Change integrity | Unreviewed or unsafe code reaches a branch | Protected branch workflow, CODEOWNERS for clinical surfaces, dev-only remediation branches, explicit no-production boundary | Enforced by repository process; clinical reviewer still required for clinical changes |
 | CI trust | A mutable action or unreviewed build tool executes in CI | Full-SHA GitHub Action pins, `tools/ci/check_action_pins.py`, pinned SBOM CLI, no-secrets PR jobs | Machine-enforced on pull requests |
-| Dependency integrity | Known vulnerable transitive packages remain in the web graph | pnpm overrides, committed lockfile, pnpm audit gate, Dependabot | Machine-checked; Deno ecosystem requires manual cadence |
-| Python supply chain | New runtime or training vulnerabilities go unnoticed | `pip-audit` pull-request gate with one documented, verification-only ecdsa exception | Machine-checked; exception must remain justified |
+| Dependency integrity | Known vulnerable transitive packages remain in the web graph | pnpm overrides, committed lockfile, pnpm audit gate, Dependabot | Deno audit runs on relevant pull requests and weekly |
+| Python supply chain | New runtime or training vulnerabilities go unnoticed | `pip-audit` pull-request gate covering runtime and training | No advisory exclusions |
 | Build transparency | The artifact cannot be reconstructed or inventoried | CycloneDX backend/frontend SBOM artifact, frozen model hash, explicit build commands | Push artifact and retraining guard |
 | Authentication boundary | Internal verifier or upstream details leak to clients | Fixed generic 401 response, server-side exception logging, profile-based role resolution | Unit-tested |
 | Authorization boundary | A valid identity receives data outside role/facility scope | FastAPI role and facility checks, RLS, Edge `requireRole`, admin-route tests | Existing tests plus parity review |
@@ -48,7 +48,7 @@ A safe pull request should pass the following gates before merge to `dev`:
 |---|---|---|
 | Action integrity | `python tools/ci/check_action_pins.py` | Every remote action uses a full commit SHA |
 | JavaScript dependency integrity | `pnpm audit` | Zero known advisories in the locked graph |
-| Python dependency integrity | `pip-audit --strict ... --ignore-vuln GHSA-wj6h-64fc-37mp` | No new findings beyond the documented exception |
+| Python dependency integrity | `pip-audit --strict -r backend/requirements.txt -r backend/requirements-train.txt` | No known findings |
 | Formatting | `git diff --check` | No whitespace errors |
 | Backend behavior | `python -m pytest backend/tests/ --ignore=backend/tests/test_e2e.py` | All synthetic/unit tests pass |
 | Evaluation boundary | `python -m pytest tools/training/tests/` | All safety, synthetic, parser, and gate tests pass |
@@ -67,7 +67,7 @@ The Edge Function remains non-live until its authentication, RLS, rate-limit, au
 
 ## Exception handling
 
-An exception must be explicit, narrow, time-bounded, and documented with an owner and removal condition. The current Python dependency exception is limited to `GHSA-wj6h-64fc-37mp` because the advisory concerns ECDSA signing and key generation, while VitalNet uses the transitive package only through JWT verification; the advisory has no upstream fix. Any future use of the package for signing, key generation, or ECDH invalidates this exception and blocks release until the dependency design changes.
+An exception must be explicit, narrow, time-bounded, and documented with an owner and removal condition. The migration to PyJWT removed the previous transitive ECDSA dependency exception. The Python gate runs without ignored advisories.
 
 No CodeQL suppression, dependency exception, clinical threshold exception, or production-boundary exception may be introduced merely to make CI green.
 

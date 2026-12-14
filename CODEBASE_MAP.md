@@ -8,14 +8,10 @@ this document in the same commit**. Stale maps are worse than no map —
 see the "Keeping this document current" section at the bottom for the
 specific rule.
 
-Last verified against the codebase: 2026-08-22 (after the roadmap-refinement
-closeout, browser-harness correction, and dev-to-test promotion). The current
-map includes the `packages/clinical-core` shared source of truth, the
-`apps/web` React/Vite PWA, the not-yet-live `apps/api` Edge Function backend,
-the legacy FastAPI runtime, the evaluation/governance tooling, and the active
-branch/deployment boundaries. See `docs/REPOSITORY_STATUS.md` for the short
-operational status and maintenance rules, and `docs/DECISIONS.md` for the
-chronological rationale.
+Reviewed against `dev` at `983b936` (phases 53–54) and the local referral
+reliability and evidence changes (phases 55–56) on 2026-12-13. The
+[repository status](docs/REPOSITORY_STATUS.md) records release posture.
+The [decision log](docs/DECISIONS.md) records earlier designs and later revisions.
 
 ---
 
@@ -28,17 +24,18 @@ submission. A local ML classifier (same model, running either in Python
 server-side or as a pure-JS tree evaluator in the browser — no
 onnxruntime-web, see Option 6 in the ML README) instantly assigns EMERGENCY /
 URGENT / ROUTINE, backed by a deterministic safety net that can never be
-overridden. An LLM (Groq, with Gemini fallback) generates a structured
-clinical briefing for the case. Doctors see a real-time, priority-sorted
+overridden. The backend prepares a structured briefing from local templates or optional
+Groq processing. Doctors see a real-time, priority-sorted
 dashboard of incoming cases, see low-confidence/review-requested flags, and
-mark cases reviewed (soft-deletable, audit-logged). Admins manage users and
-facilities. A fourth role, supervisor, gets a facility-scoped, aggregate-only,
-non-PHI view of per-ASHA-worker performance for supportive supervision
+mark cases reviewed (soft-deletable, audit-logged). Organization admins
+manage users and facilities. PHC admins manage local staff with a restricted
+FastAPI contract. A fourth role, supervisor, gets an organisation-wide aggregate-only
+view of per-ASHA-worker performance for supportive supervision
 (`docs/DECISIONS.md` §25) — modeled on NHM's real ASHA Facilitator role, a
 parallel workforce-quality line distinct from `doctor`'s clinical authority.
-Four roles total (asha_worker, doctor, supervisor, admin), enforced by both
-backend checks (role/facility_id resolved fresh from the `profiles` table
-every request — never trusted from JWT claims) and Supabase Row Level
+The main workflow roles (asha_worker, doctor, supervisor, admin) are enforced by both
+backend checks (role and facility resolved from the `profiles` table through
+a bounded profile cache) and Supabase Row Level
 Security.
 
 ### System architecture
@@ -56,7 +53,7 @@ graph TB
         API["app/api/routes/*<br/>rate-limited, role-gated"]
         Auth["app/core/auth.py<br/>hybrid JWT verify"]
         ML["app/ml/classifier.py<br/>safety net → model → NEWS2 floor"]
-        LLM_SVC["app/services/llm.py<br/>4-tier fallback"]
+        LLM_SVC["app/services/llm.py<br/>local or optional Groq text"]
         Push_SVC["app/services/push.py"]
     end
 
@@ -68,7 +65,7 @@ graph TB
 
     subgraph External["External services"]
         Groq["Groq API<br/>Llama 3.3 70B / 3.1 8B"]
-        Gemini["Gemini API<br/>2.5 Flash / Flash-Lite"]
+        Gemini["Gemini API<br/>synthetic development only"]
         WebPush["Browser push services<br/>(FCM / Mozilla / etc.)"]
     end
 
@@ -85,7 +82,7 @@ graph TB
     API --> Push_SVC
 
     LLM_SVC --> Groq
-    LLM_SVC -.->|"fallback"| Gemini
+    LLM_SVC -.->|"synthetic development only"| Gemini
     Push_SVC --> WebPush
 
     API <-->|"per-request client,<br/>RLS-scoped"| PG
@@ -210,8 +207,10 @@ VitalNet/
 ## 3. Backend (`backend/`) — legacy, live
 
 FastAPI, Python 3.13 (target; 3.11+ works for local dev), Supabase
-(PostgreSQL + Auth + Realtime) as the only database, Groq/Gemini for LLM
-briefings, scikit-learn for ML triage.
+(PostgreSQL + Auth + Realtime) and scikit-learn for ML triage.
+Startup checks zero-row projections and the anonymous `workflow_contract_ready()`
+RPC before serving requests. Use the [preproduction evidence](docs/PREPRODUCTION_EVIDENCE.md)
+for the separate operator checks and migration recovery exercise.
 
 ```
 backend/
@@ -240,8 +239,8 @@ backend/
 │   │   │                            (one combined query, short-TTL cached per user) —
 │   │   │                            NEVER trusts JWT user_metadata for these, since
 │   │   │                            it's client-settable and can go stale. Fails
-│   │   │                            CLOSED on a confirmed-missing profile, OPEN only
-│   │   │                            on a transient DB error. get_current_user() sets
+│   │   │                            closed on missing profile or uncached DB failure.
+│   │   │                            A transient DB error may use prior cached state. get_current_user() sets
 │   │   │                            resolved_role/resolved_facility_id on the returned
 │   │   │                            dict; require_role(*roles) reads resolved_role.
 │   │   │                            Also exposes verify_sub_for_rate_limit().
@@ -250,28 +249,28 @@ backend/
 │   │   │                            FRESH client per request — deliberate: a shared
 │   │   │                            client with a mutated per-request auth token
 │   │   │                            would race across concurrent requests and leak
-│   │   │                            one user's data to another), supabase_admin
+│   │   │                            one user's data to another). Request clients share
+│   │   │                            the HTTP transport only. supabase_admin
 │   │   │                            (service_role, auth.admin.* AND admin-only
 │   │   │                            cross-tenant ops — require_role('admin') is the
-│   │   │                            only access boundary for admin_routes.py/
-│   │   │                            dsr_routes.py/metrics_routes.py, no RLS
-│   │   │                            backstop; a small, DECISIONS.md-documented set
-│   │   │                            of non-admin routes also use it for exactly one
-│   │   │                            aggregate query each — §20, §22, §25, §26).
+│   │   │                            requires explicit route and facility checks because
+│   │   │                            it bypasses RLS. Caller-scoped aggregate RPCs
+│   │   │                            keep the invoking role for database checks).
 │   │   │                            extract_bearer_token() validates header format
 │   │   │                            before any signature check. validate_schema_
 │   │   │                            compatibility() is the startup gate.
 │   │   ├── scoping.py                resolve_facility_scope(role, own_facility_id,
 │   │   │                            requested_facility_id) — shared by
 │   │   │                            supervisor_routes.py and outbreak_routes.py:
-│   │   │                            'admin' is global (system-wide, or narrows via
-│   │   │                            a query param), every other role is pinned to
-│   │   │                            their own facility_id and cannot widen it.
+│   │   │                            supervisor and super_admin may request global
+│   │   │                            aggregate scope when admitted by the route.
+│   │   │                            PHC admin and clinician roles are scoped to
+│   │   │                            their own facility, which must be assigned.
 │   │   ├── audit.py                  PHI access audit logging (log_phi_access,
 │   │   │                            AuditEventType, get_client_ip) — writes to
 │   │   │                            BOTH the dedicated 'vitalnet.audit' logger
 │   │   │                            AND the phi_audit_log Postgres table
-│   │   │                            (best-effort, non-blocking insert via
+│   │   │                            (best-effort synchronous insert via
 │   │   │                            supabase_admin) — viewable via GET
 │   │   │                            /api/admin/audit-log / AdminAuditLog.jsx.
 │   │   ├── correlation.py            Single contextvar for X-Request-ID, shared by
@@ -292,9 +291,9 @@ backend/
 │   │   │                             keyed on the verified JWT sub. Cursor pagination
 │   │   │                             has an id tie-breaker for stability across equal
 │   │   │                             timestamps. Row-level authorization via
-│   │   │                             _authorize_case_row_access() (admin global, doctor
-│   │   │                             facility-scoped, asha_worker own-submissions-only
-│   │   │                             — also used by security.py). The by-patient-key
+│   │   │                             _authorize_case_row_access() (clinicians and PHC
+│   │   │                             admins scoped to their facility, ASHA to their own
+│   │   │                             submissions, supervisors denied case access). The by-patient-key
 │   │   │                             lookup reuses the same RLS-scoped visibility per
 │   │   │                             role (docs/DECISIONS.md §21). submit_case() also
 │   │   │                             runs _check_deterioration_pattern() — one narrow
@@ -344,12 +343,13 @@ backend/
 │   │   │                             or-admin, via the RLS-scoped client (needed
 │   │   │                             facilities' first-ever UPDATE policy — see
 │   │   │                             docs/DECISIONS.md §19). GET /api/facilities
-│   │   │                             attaches open_case_count per facility (one
-│   │   │                             deliberate, narrow supabase_admin aggregate-
-│   │   │                             only query — docs/DECISIONS.md §20) and sorts
-│   │   │                             least-loaded first as a referral suggestion.
+│   │   │                             uses the caller-scoped fn_open_case_counts RPC
+│   │   │                             and sorts by type, district, capacity and load. Creation
+│   │   │                             checks capacity acknowledgement and stores
+│   │   │                             deterministic SBAR. Phase 55 schedules follow-up.
 │   │   ├── dsr_routes.py             DPDP data-subject-request lifecycle
-│   │   │                             (docs/COMPLIANCE_DPDP.md), admin-only, scoped
+│   │   │                             (docs/COMPLIANCE_DPDP.md), PHC-admin facility
+│   │   │                             scoped with a separate super_admin check, applied
 │   │   │                             to a single case_id: GET .../export (right to
 │   │   │                             access), POST .../erase (right to erasure —
 │   │   │                             redacts identifying fields, never touches the
@@ -360,8 +360,8 @@ backend/
 │   │   │                             transcription (app/services/voice.py), Groq
 │   │   │                             Whisper tried first then Sarvam AI as fallback
 │   │   │                             (docs/DECISIONS.md §24). Online-only, no audio
-│   │   │                             persisted; the browser-STT path is the fallback,
-│   │   │                             not this (docs/DECISIONS.md §15).
+│   │   │                             persisted by the application. The route bounds the
+│   │   │                             upload to 10 MiB and validates the content type.
 │   │   ├── metrics_routes.py         GET /api/metrics — Prometheus text format
 │   │   │                             (app/core/metrics.py), admin-only. Backs the
 │   │   │                             SLIs in docs/SLO.md.
@@ -369,23 +369,18 @@ backend/
 │   │   │                             per-ASHA-worker aggregate metrics (submission
 │   │   │                             count, needs_review/contraindication/
 │   │   │                             deterioration rates, tier distribution) for
-│   │   │                             require_role('supervisor', 'admin'). One narrow
-│   │   │                             supabase_admin aggregate query, same exception
-│   │   │                             class as §20/§22 — no case row or patient field
-│   │   │                             crosses the RLS boundary. supervisor is scoped
-│   │   │                             to their own facility_id only; admin defaults
-│   │   │                             system-wide or narrows via ?facility_id
-│   │   │                             (docs/DECISIONS.md §25).
-│   │   ├── outbreak_routes.py        GET /api/outbreak/signals — EARS C1
-│   │   │                             aberration detection (7-day trailing baseline
-│   │   │                             mean + 3*stddev, floor of 3 cases) over
+│   │   │                             require_role('supervisor', 'admin'). Uses the caller's
+│   │   │                             fn_team_metrics RPC. The supervisor may select
+│   │   │                             a facility or view organisation-wide aggregates.
+│   │   │                             PHC admins are pinned to their facility.
+│   │   ├── outbreak_routes.py        GET /api/outbreak/signals — EARS C2 with a
+│   │   │                             seven-day baseline and two-day guard band over
 │   │   │                             (facility, symptom, day) aggregate counts, for
 │   │   │                             require_role('doctor', 'supervisor', 'admin').
 │   │   │                             Informational only, not a validated
 │   │   │                             surveillance system (docs/DECISIONS.md §26).
-│   │   │                             Same supabase_admin aggregate-only exception
-│   │   │                             as supervisor_routes.py; facility scoping
-│   │   │                             shared via app/core/scoping.py.
+│   │   │                             Uses fn_outbreak_signal_counts for aggregation.
+│   │   │                             Facility scoping is enforced on both sides.
 │   │   └── protocol_routes.py        POST /api/protocol/ask, GET .../questions,
 │   │                                 PATCH .../questions/{id}/curate — grounded
 │   │                                 guideline lookup assistant informed by
@@ -455,8 +450,8 @@ backend/
 │   │                                 Regenerate via tools/training/train_classifier.py — never
 │   │                                 hand-edit.
 │   ├── services/
-│   │   ├── llm.py                    4-tier LLM fallback (Groq 70B → Groq 8B → Gemini
-│   │   │                             Flash → Gemini Flash-Lite) for clinical briefings.
+│   │   ├── llm.py                    Local template or Groq clinical briefings. Gemini is
+│   │   │                             reserved for opted-in synthetic development.
 │   │   │                             triage_level and disclaimer are hard-locked onto
 │   │   │                             every LLM output regardless of tier
 │   │   │                             (_enforce_schema()) — no LLM call can change the
@@ -471,7 +466,7 @@ backend/
 │   │   │                             sentence on any failure. Also owns
 │   │   │                             generate_protocol_answer() — a fully separate
 │   │   │                             call path for protocol_routes.py (docs/DECISIONS.md
-│   │   │                             §27): its own Groq→Gemini tiered fallback, its own
+│   │   │                             §27): Groq with synthetic-dev Gemini fallback and a
 │   │   │                             system prompt built from protocol_knowledge.md
 │   │   │                             (context-stuffed reference material, no vector DB),
 │   │   │                             shares NO code with generate_briefing by design —
@@ -659,7 +654,7 @@ sequenceDiagram
     M->>M: 3. NEWS2 floor (never ROUTINE on a concerning vital)
     M-->>R: {triage_level, confidence, risk_driver, low_confidence}
     R->>L: generate_briefing(form_data, triage_result)
-    L->>L: 4-tier fallback (Groq 70B → 8B → Gemini Flash → Flash-Lite)
+    L->>L: Local template or configured Groq fallback
     L->>L: _enforce_schema(): lock triage_level + disclaimer onto output
     L-->>R: briefing JSON
     R->>DB: upsert on client_id (idempotent — safe to retry)
@@ -678,9 +673,8 @@ sequenceDiagram
    stripping).
 3. `run_triage(form_data)` (`classifier.py`) — safety-net check first, then
    the trained model + SHAP explanation if the safety net didn't trigger.
-4. `generate_briefing(form_data, triage_result)` (`llm.py`) — 4-tier LLM
-   fallback; triage_level is locked onto the output regardless of which
-   tier (or none) succeeded.
+4. `generate_briefing(form_data, triage_result)` (`llm.py`) uses local templates or
+   the optional provider path. The classifier tier is locked onto the output.
 5. Upserted into `case_records` via a user-scoped Supabase client
    (`get_supabase_for_user`) using `client_id` as the idempotency key
    (`on_conflict="client_id", ignore_duplicates=True"`) — this is what makes
@@ -794,8 +788,8 @@ apps/api/supabase/functions/api/
 │   │                        sanitization, risk-driver formatting, computeNeedsReview()
 │   │                        (folds model/rules disagreement into needs_review).
 │   ├── model.ts               Bundles the trained advisory tree model for triage().
-│   ├── llm.ts, prompts.ts, voice.ts  4-tier Groq/Gemini fallback, static prompt
-│   │                        text, Groq Whisper -> Sarvam AI transcription fallback.
+│   ├── llm.ts, prompts.ts, voice.ts  local templates, optional Groq and synthetic-dev
+│   │                        Gemini. Voice has a separate provider path.
 │   ├── webpush.ts             VAPID web push send via the "web-push" npm package —
 │   │                        FLAGGED as the riskiest port (crypto); has a send-to-self
 │   │                        integration test but no live-network coverage by design.
@@ -815,13 +809,14 @@ apps/api/supabase/functions/api/
                            test/auth.test.ts's and test/idempotency.test.ts's headers).
 ```
 
-**Cutover mechanics**: `apps/web/src/api/base.js`'s `ENDPOINT_BACKEND` map
-resolves each endpoint to `'legacy'` (backend/) or `'edge'` (apps/api) —
-flipping one entry is the entire per-tranche rollback surface. Every entry
-is `'legacy'` today. `.github/workflows/api-edge-function.yml`'s `deploy`
-job is `workflow_dispatch`-only (never fires on push/PR) so that deploying
-is always a deliberate, auditable action, not something that starts serving
-traffic as a side effect of merging.
+**Cutover mechanics**. `apps/web/src/api/base.js` selects a backend per endpoint.
+`health`, `outbreak.signals` and `referrals.listFacilities` use Edge when
+`VITE_EDGE_API_BASE_URL` is configured. The remaining endpoints use FastAPI,
+and an unset Edge URL sends the three reads to FastAPI too. The deploy job in
+`.github/workflows/api-edge-function.yml` is manually dispatched and uses
+the production GitHub environment. See the [Edge staging acceptance
+guide](docs/EDGE_STAGING_ACCEPTANCE.md) for the separate authentication and
+push evidence required before routing expansion.
 
 ## 4. Frontend (`apps/web/`)
 
@@ -865,11 +860,11 @@ apps/web/src/
 │   │                          NOT navigator.onLine (which only checks local interface,
 │   │                          not actual backend reachability — critical for rural
 │   │                          satellite-link scenarios).
-│   ├── offlineDB.js            Shared idb opener for the whole app (DB_VERSION 3) —
-│   │                          the `outbox` store (below) and the drafts store
-│   │                          (useDraftSave.js) both live here. The v2→v3 upgrade
+│   ├── offlineDB.js            Shared IndexedDB opener for the app (DB_VERSION 5) —
+│   │                          stores outbox, drafts, device keystore and cached history.
+│   │                          The v2→v3 upgrade
 │   │                          migrates old `submission_queue` rows into `outbox` as
-│   │                          `type:'case.submit'` events, then drops the old store.
+│   │                          recovery records for explicit handling without a known owner.
 │   ├── outbox.js               THE unified offline outbox (Round 6 Phase 5,
 │   │                          docs/DECISIONS.md §33) — replaced the case-submission-
 │   │                          specific `offlineQueue.js`. Generic IndexedDB event
@@ -879,24 +874,24 @@ apps/web/src/
 │   │                          `X-Event-Id` header apps/api's idempotency middleware
 │   │                          dedupes on. A permanently-failing (4xx) event is
 │   │                          dead-lettered, not silently dropped — surfaced by
-│   │                          OfflineBanner.jsx with retry/discard actions. Only
-│   │                          `type:'case.submit'` exists today, but the store isn't
-│   │                          case-specific — a future offline-capable action reuses
-│   │                          it without another IndexedDB version bump.
+│   │                          OfflineBanner.jsx with retry/discard actions. The queue
+│   │                          drains case.submit and case.revoke_consent events.
+│   │                          New payloads use an owner-bound AES-GCM key from
+│   │                          device_keystore.
 │   └── push.js                 Web Push subscription helper — requests Notification
 │                              permission, subscribes via pushManager.subscribe(), POSTs
 │                              to /api/push/subscribe. Never throws; the caller (PushPrompt)
 │                              treats decline/unsupported as a normal, expected outcome.
 ├── stores/syncStore.js        submitCase() (online+offline paths, thin client over
 │                              lib/outbox.js) and processQueue() (drains the outbox
-│                              with a paced delay to stay under the backend rate limit;
-│                              a `case.submit` event dispatches through drainCaseSubmit()).
+│                              with a Web Lock where supported, a same-tab single-flight
+│                              guard, and separate handling for 429 and transient errors).
 ├── api/{auth,cases,admin,analytics,referrals,voice}.js
 │                              Stateless fetch wrappers per domain, all via authHeaders().
 │                              base.js resolves each endpoint to 'legacy' (backend/,
 │                              live) or 'edge' (apps/api, not yet live) via
 │                              ENDPOINT_BACKEND — the per-tranche cutover switch;
-│                              every entry is currently 'legacy'. voice.js strips
+│                              three reads can use Edge when configured. voice.js strips
 │                              Content-Type from authHeaders() before a multipart
 │                              upload so fetch can set its own boundary.
 ├── hooks/
@@ -1194,7 +1189,16 @@ immutability trigger protecting 30 clinical/vital columns from submitter mutatio
 `phase46_referral_insert_case_facility_check.sql` — validates case facility ownership on referral creation;
 `phase47_case_reviews_immutability_trigger.sql` — append-only triggers on case_reviews;
 `phase48_rls_null_uid_guards.sql` — explicit auth.uid() IS NOT NULL guards;
-`phase49_restrict_schema_fingerprint.sql` — restricts fn_schema_fingerprint to service_role and adds fn_list_policies.
+`phase49_restrict_schema_fingerprint.sql` — restricts fn_schema_fingerprint to service_role and adds fn_list_policies. Phases 50–52 extend audit, role and care-continuity controls and
+harden security-definer functions and submitter mutation triggers. Phase 53
+tightens SMS/scheduler authentication, facility scoping and supervisor
+access. Phase 54 adds indexes, database aggregation and query optimizations.
+See [decisions 47–55](docs/DECISIONS.md#47-sms-gateway-authentication-scheduler-pinning-and-caller-facility-spoofing-prevention-phase-53).
+The local phases 55–56 changes enforce one active referral per case, make the
+terminal-transfer follow-up atomic and expose a startup contract. The operator
+[preflight SQL](backend/supabase/workflow_preflight.sql) checks prerequisites
+beyond the startup RPC. The [local recovery rehearsal](backend/tests/sql/rehearse_workflow_recovery.sh)
+reproduces and repairs the catalog gaps recorded in preproduction.
 
 **phase28 through phase31 sat committed in git for a while without ever
 being applied to the live project** — every `apps/api` endpoint that
@@ -1297,12 +1301,12 @@ their own submissions (`submitted_by = self`, also enforced by RLS and by
 flowchart TD
     A["Request with Authorization: Bearer &lt;jwt&gt;"] --> B{"Verify signature/exp/aud\nlocally (HS256)"}
     B -->|success| D["Resolve is_active/role/facility_id\nfrom profiles (cached ≤300s)"]
-    B -->|"can't verify locally\n(asymmetric-key project)"| C["Network fallback:\nsupabase.auth.get_user(token)"]
+    B -->|"local verification fails or is disabled"| C["Network fallback:\nsupabase.auth.get_user(token)"]
     C -->|success| D
     C -->|fails| F["401 Unauthorized"]
-    B -->|invalid signature/expired| F
     D -->|"profile row confirmed missing"| G["403 Forbidden\n(fail CLOSED)"]
-    D -->|"transient DB error"| H["Use last cached state\n(fail OPEN — avoids outage lockout)"]
+    D -->|"transient error with cache"| H["Use prior cached state"]
+    D -->|"transient error without cache"| G
     D -->|success| E["resolved_role / resolved_facility_id\nattached to request"]
     H --> E
     E --> I{"require_role(*roles)\nchecks resolved_role"}
@@ -1314,20 +1318,19 @@ Supabase Auth issues JWTs with `user_metadata`/`app_metadata` claims — these
 are **never trusted** for authorization. `get_current_user()`
 (`app/core/auth.py`) uses HYBRID verification: it verifies the signature/exp/
 aud LOCALLY (HS256 via `supabase_jwt_secret`) on the hot path — no Supabase
-round-trip per request — and falls back to a network `get_user()` only when
-local verification can't apply (asymmetric-key projects). It then resolves
+round-trip per request — and calls Supabase `get_user()` when local verification is disabled or fails. It then resolves
 `is_active`, `role`, and `facility_id` fresh from a single `profiles` query,
 cached per-user on a short TTL (`revocation_recheck_seconds`, default 300s):
-a deactivated user is cut off, and a role/facility change takes effect,
-within that window rather than the full token lifetime (~1h). A confirmed-
-missing profile row fails CLOSED (403); a transient DB error fails OPEN to
-the last cached state so an outage doesn't lock out every user. The resolved
+a successful refresh applies deactivation and role or facility changes. A
+confirmed-missing profile row fails closed with 403. During a transient database error,
+an existing cache entry can outlast its normal refresh interval. An uncached
+request fails closed. The resolved
 values are attached to the returned dict as `resolved_role` /
 `resolved_facility_id` — every route's authorization logic reads those, not
 `user_metadata`. `require_role(*roles)` is a dependency factory checking
 `resolved_role` against an allow-list, 403 otherwise. Rate-limit keys use the
-*verified* sub (`verify_sub_for_rate_limit`), so a forged token can't burn a
-victim's budget.
+*verified* sub (`verify_sub_for_rate_limit`), using HS256 or an asymmetric
+project key from the JWKS cache. FastAPI uses PyJWT for these local checks.
 
 ## 7. What NOT to change without strong reason
 
@@ -1366,10 +1369,9 @@ victim's budget.
   never share the triage system prompt. This is what makes it structurally
   impossible for the protocol assistant to influence a triage decision.
 - `supervisor` must never be added to `case_records`' row-level SELECT
-  policy — its only sanctioned access to case-derived data is the aggregate
-  `supabase_admin` queries in `supervisor_routes.py`/`outbreak_routes.py`
-  (docs/DECISIONS.md §25/§26). If a future feature needs supervisor to see
-  more, add another narrow aggregate, don't widen the row-level policy.
+  policy. The supervisor dashboards use the aggregate RPCs from
+  `supervisor_routes.py` and `outbreak_routes.py`. Preserve the separation
+  between aggregate reporting and clinical case access.
 
 ## 8. Keeping this document current
 

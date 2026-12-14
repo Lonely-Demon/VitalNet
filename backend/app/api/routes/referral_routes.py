@@ -44,6 +44,8 @@ class CreateReferralRequest(BaseModel):
     receiving_facility_id: str
     reason: str = Field(min_length=1, max_length=1000)
     urgency: Literal["ROUTINE", "URGENT", "EMERGENCY"]
+    capacity_status_seen: Literal["available", "limited", "full"] | None = None
+    confirm_full_capacity: bool = Field(default=False, strict=True)
 
 
 class UpdateReferralStatusRequest(BaseModel):
@@ -125,8 +127,8 @@ async def list_active_facilities(
             if fid:
                 load_by_facility[fid] = row.get("open_count", 0)
     except Exception as e:
-        logger.debug("Could not fetch open case counts: %s", e)
-        load_by_facility = {}
+        logger.warning("Could not fetch open case counts: %s", e)
+        raise HTTPException(status_code=502, detail="Facility load data unavailable — try again") from e
 
     for f in facilities:
         f["open_case_count"] = load_by_facility.get(f["id"], 0)
@@ -263,6 +265,21 @@ async def create_referral(
     if receiving_facility_uuid == referring_facility_id:
         raise HTTPException(status_code=400, detail="Cannot refer a case to its own facility")
 
+    destination = db.table("facilities").select("id, is_active, capacity_status").eq(
+        "id", receiving_facility_uuid
+    ).maybe_single().execute()
+    if not destination or not destination.data:
+        raise HTTPException(status_code=404, detail="Receiving facility not found")
+    if not destination.data.get("is_active"):
+        raise HTTPException(status_code=409, detail="Receiving facility is inactive")
+    current_capacity = destination.data.get("capacity_status") or "limited"
+    if body.capacity_status_seen is not None and body.capacity_status_seen != current_capacity:
+        raise HTTPException(status_code=409, detail="Receiving facility capacity changed; refresh facilities and confirm again")
+    if current_capacity == "full" and not (
+        body.capacity_status_seen == "full" and body.confirm_full_capacity
+    ):
+        raise HTTPException(status_code=409, detail="Receiving facility is full; explicit confirmation required")
+
     # Check for existing active referral on the same case (BUG-36)
     try:
         existing_active = (
@@ -283,24 +300,30 @@ async def create_referral(
         raise
     except Exception as e:
         logger.warning("Could not query existing active referrals: %s", e)
+        raise HTTPException(status_code=503, detail="Could not verify active referrals; retry") from e
 
     sbar_draft = build_sbar(case_row, {"reason": body.reason, "urgency": body.urgency})
-    result = (
-        db.table("referrals")
-        .insert(
-            {
-                "case_id": case_uuid,
-                "referred_by": user["sub"],
-                "referring_facility_id": referring_facility_id,
-                "receiving_facility_id": receiving_facility_uuid,
-                "reason": body.reason,
-                "urgency": body.urgency,
-                "sbar_version": SBAR_VERSION,
-                "sbar_draft": sbar_draft,
-            }
+    try:
+        result = (
+            db.table("referrals")
+            .insert(
+                {
+                    "case_id": case_uuid,
+                    "referred_by": user["sub"],
+                    "referring_facility_id": referring_facility_id,
+                    "receiving_facility_id": receiving_facility_uuid,
+                    "reason": body.reason,
+                    "urgency": body.urgency,
+                    "sbar_version": SBAR_VERSION,
+                    "sbar_draft": sbar_draft,
+                }
+            )
+            .execute()
         )
-        .execute()
-    )
+    except Exception as e:
+        if getattr(e, "code", None) == "23505" or "idx_referrals_one_active_per_case" in str(e):
+            raise HTTPException(status_code=409, detail="An active referral already exists for this case") from e
+        raise HTTPException(status_code=502, detail="Could not create referral — try again") from e
     if not result.data:
         raise HTTPException(status_code=500, detail="Failed to create referral")
 
@@ -328,6 +351,9 @@ async def list_referrals(
     authorization: str = Header(None),
     user: dict = Depends(require_role("doctor", "admin")),
     direction: Literal["outgoing", "incoming", "all"] = "all",
+    before_created_at: str | None = None,
+    before_id: str | None = None,
+    limit: int = 50,
 ):
     """
     Referrals visible to the caller: admin sees all; a doctor sees referrals
@@ -343,12 +369,29 @@ async def list_referrals(
     if role != "admin" and not facility_id:
         return {"referrals": []}
 
+    if limit < 1 or limit > 100:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 100")
+    if (before_created_at is not None or before_id is not None) and not (before_created_at and before_id):
+        raise HTTPException(status_code=422, detail="before_created_at and before_id must be provided together")
+    if before_created_at and before_id:
+        try:
+            cursor_time = datetime.fromisoformat(before_created_at.replace("Z", "+00:00"))
+            if cursor_time.tzinfo is None:
+                raise ValueError("timezone required")
+            before_created_at = cursor_time.astimezone(timezone.utc).isoformat()
+            before_id = _parse_uuid(before_id, "before_id")
+        except (ValueError, HTTPException) as e:
+            raise HTTPException(status_code=422, detail="Invalid referral cursor") from e
+
     query = (
         db.table("referrals")
         .select(REFERRAL_SELECT_COLUMNS)
         .order("created_at", desc=True)
-        .limit(200)
+        .order("id", desc=True)
+        .limit(limit + 1)
     )
+    if before_created_at and before_id:
+        query = query.or_(f"created_at.lt.{before_created_at},and(created_at.eq.{before_created_at},id.lt.{before_id})")
 
     if role != "admin":
         if direction == "outgoing":
@@ -359,7 +402,13 @@ async def list_referrals(
             query = query.or_(f"referring_facility_id.eq.{facility_id},receiving_facility_id.eq.{facility_id}")
 
     result = query.execute()
-    return {"referrals": result.data or []}
+    rows = result.data or []
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    next_cursor = None
+    if has_more and rows:
+        next_cursor = {"before_created_at": rows[-1]["created_at"], "before_id": rows[-1]["id"]}
+    return {"referrals": rows, "hasMore": has_more, "nextCursor": next_cursor}
 
 
 # ── Advance referral status ────────────────────────────────────────────────────
@@ -414,17 +463,7 @@ async def update_referral_status(
     if not update_result.data:
         raise HTTPException(status_code=409, detail="Referral was modified concurrently. Please retry.")
 
-    # ADR §53: Automated post-discharge follow-up task generation
-    # When receiving hospital doctor marks referral as completed, schedule
-    # 48-hour follow-up task for the originating community worker.
-    if body.status == "completed" and row.get("case_id"):
-        try:
-            db.rpc(
-                "fn_mark_referral_followup_due",
-                {"p_case_id": row["case_id"], "p_referral_id": referral_uuid},
-            ).execute()
-        except Exception as e:
-            logger.warning("Could not execute fn_mark_referral_followup_due RPC: %s", e)
+    # Phase 55 DB trigger schedules follow-up in this same transaction.
 
     log_phi_access(
         event_type=AuditEventType.PHI_UPDATE,
