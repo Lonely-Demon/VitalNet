@@ -518,11 +518,104 @@ test('BUG-60: authStore and IntakeForm isolate drafts per worker and purge on lo
     'authStore must pass targetUserId to clearSharedDeviceState'
   )
   assert.ok(
-    intakeSrc.includes('const loadedDraftOwnerRef = useRef(null)'),
-    'IntakeForm must track loadedDraftOwnerRef to reload on profile change'
+    intakeSrc.includes('draftOwner === profileId') && intakeSrc.includes('setDraftOwner(profileId)'),
+    'IntakeForm must bind draft readiness to the current profile'
   )
   assert.ok(
-    intakeSrc.includes('if (loadedDraftOwnerRef.current)') && intakeSrc.includes('setForm(emptyForm)'),
+    /setDraftOwner\(null\)[\s\S]*setForm\(emptyForm\)[\s\S]*if \(!profileId\) return/.test(intakeSrc),
     'IntakeForm must reset form on logout'
   )
+})
+
+test('Backlog 01/11/12/13/25/26: offline recovery preserves unknown state and exposes actionable recovery', () => {
+  const historySrc = fs.readFileSync(path.resolve('apps/web/src/lib/patientHistoryCache.js'), 'utf8')
+  const draftSrc = fs.readFileSync(path.resolve('apps/web/src/hooks/useDraftSave.js'), 'utf8')
+  const intakeSrc = fs.readFileSync(path.resolve('apps/web/src/pages/IntakeForm.jsx'), 'utf8')
+  const syncSrc = fs.readFileSync(path.resolve('apps/web/src/stores/syncStore.js'), 'utf8')
+
+  assert.ok(historySrc.includes("visitData.triage_level || visitData.triageLevel || null"), 'Missing acuity must remain unknown')
+  assert.ok(historySrc.includes("visit.triage_source || 'legacy_unknown'"), 'Legacy ambiguous routine values must be marked unknown')
+  assert.ok(syncSrc.includes("triage_source: 'server'"), 'Successful offline replay must reconcile authoritative server tier by client ID')
+  assert.ok(draftSrc.includes("throw new Error('DRAFT_UNREADABLE')"), 'Unreadable encrypted draft must not be mistaken for absent draft')
+  assert.ok(intakeSrc.includes('draftRecovery') && intakeSrc.includes('clearUnreadableDraft'), 'Intake must gate autosave until explicit draft recovery')
+  assert.ok(intakeSrc.includes('offlineTriage.classificationError'), 'Classifier exception must be visibly distinct from pending')
+  assert.ok(syncSrc.includes('res = await fetch') && syncSrc.includes('if (!(err instanceof TypeError)) throw err'), 'Only fetch network rejection may enqueue by TypeError')
+  assert.ok(syncSrc.includes("isServerReachable('cases.submit')"), 'Probe the actual submission destination')
+  assert.ok(intakeSrc.includes('processQueue()') && intakeSrc.includes('syncPending'), 'Queue-full error must expose a drain action')
+})
+
+import { resolveApiBase, validateApiRouting } from '../src/api/base.js'
+import { probeBackends } from '../src/lib/connectivity.js'
+
+test('Edge routing applies only to the configured reads', () => {
+  for (const key of ['health', 'referrals.listFacilities', 'outbreak.signals']) {
+    assert.equal(resolveApiBase(key, 'legacy', 'edge'), 'edge')
+    assert.equal(resolveApiBase(key, 'legacy', ''), 'legacy')
+  }
+  for (const key of ['cases.submit', 'referrals.list', 'unknown']) {
+    assert.equal(resolveApiBase(key, 'legacy', 'edge'), 'legacy')
+  }
+})
+
+test('a healthy Edge read cannot mask an unavailable write backend', async () => {
+  const calls = []
+  const resolve = key => resolveApiBase(key, 'legacy', 'edge')
+  const reachable = await probeBackends('cases.submit', resolve, async url => {
+    calls.push(url)
+    return { ok: url.startsWith('edge') }
+  })
+  assert.equal(reachable, false)
+  assert.deepEqual(calls, ['legacy/api/health'])
+})
+
+test('diagnostics return on first success and cancel the stalled probe', { timeout: 1000 }, async () => {
+  const resolve = key => resolveApiBase(key, 'legacy', 'edge')
+  let cancelled = false
+  const ok = await probeBackends(undefined, resolve, (url, { signal }) => {
+    if (url.startsWith('legacy')) return Promise.resolve({ ok: true })
+    return new Promise((_, reject) => signal.addEventListener('abort', () => {
+      cancelled = true
+      reject(signal.reason)
+    }))
+  })
+  assert.equal(ok, true)
+  assert.equal(cancelled, true)
+})
+
+test('explicit backend mode keeps reads, writes and their health probes together', async () => {
+  const edge = 'https://project.supabase.co/functions/v1/api'
+  const legacy = 'https://legacy.example.org'
+  for (const backend of ['edge', 'legacy']) {
+    const target = backend === 'edge' ? edge : legacy
+    const resolve = key => resolveApiBase(key, legacy, edge, backend)
+    for (const key of ['cases.submit', 'referrals.listFacilities', 'referrals.create',
+      'referrals.updateCapacity', 'referrals.updateStatus', 'voice.transcribe', 'push.subscribe',
+      'supervisor.management', 'analytics.export', 'health', 'unknown']) {
+      assert.equal(resolve(key), target)
+    }
+    const probes = []
+    await probeBackends(undefined, resolve, async url => {
+      probes.push(url)
+      return { ok: true }
+    })
+    assert.deepEqual(probes, [target + '/api/health'])
+  }
+})
+
+test('a complete Edge deployment needs only the matching secure function URL', () => {
+  const env = {
+    VITE_API_BACKEND: 'edge',
+    VITE_SUPABASE_URL: 'https://project.supabase.co',
+    VITE_EDGE_API_BASE_URL: 'https://project.supabase.co/functions/v1/api/',
+  }
+  validateApiRouting(env)
+  for (const value of [undefined, 'invalid', 'https://other.supabase.co/functions/v1/api',
+    'https://project.supabase.co/functions/v1/api/api', 'https://project.supabase.co/functions/v1/api?query',
+    'https://user@project.supabase.co/functions/v1/api']) {
+    assert.throws(() => validateApiRouting({ ...env, VITE_EDGE_API_BASE_URL: value }))
+  }
+  assert.throws(() => validateApiRouting({ ...env, VITE_API_BACKEND: 'typo' }))
+  assert.throws(() => validateApiRouting({ ...env, VITE_API_BACKEND: 'legacy' }))
+  validateApiRouting({ ...env, VITE_SUPABASE_URL: 'http://127.0.0.1:54321',
+    VITE_EDGE_API_BASE_URL: 'http://127.0.0.1:54321/functions/v1/api' })
 })

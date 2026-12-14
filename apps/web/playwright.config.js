@@ -12,6 +12,7 @@ const launchOptions = existsSync(SANDBOX_CHROMIUM) ? { executablePath: SANDBOX_C
 
 export default defineConfig({
   testDir: './tests',
+  testMatch: '**/*.spec.js',
   fullyParallel: false, // Run sequentially for simplicity
   workers: 1,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',

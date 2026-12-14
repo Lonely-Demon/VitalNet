@@ -1,10 +1,4 @@
-// Ported from metrics_routes.py's GET /api/metrics — admin-only, same
-// access-control posture as the rest of the admin surface. Only
-// vitalnet_triage_classifications_total is ported here; see
-// backend/supabase/migrations/phase30_triage_metrics_fn.sql's header for
-// why the HTTP request-rate/latency metrics are a deliberate, documented
-// gap rather than a silent omission (they'd need a new per-request write
-// path, not just a read).
+import { renderHttpMetrics } from "../_shared/httpMetrics.ts";
 import { Hono } from "hono";
 import { requireRole } from "../_shared/auth.ts";
 import { rateLimit } from "../_shared/rateLimit.ts";
@@ -40,5 +34,8 @@ metrics.get("/api/metrics", rateLimit(60, 60), requireRole("admin"), async (c) =
     samples,
   );
 
-  return c.body(body, 200, { "Content-Type": PROMETHEUS_CONTENT_TYPE });
+  return c.body(body + renderHttpMetrics(), 200, {
+    "Cache-Control": "no-store",
+    "Content-Type": PROMETHEUS_CONTENT_TYPE,
+  });
 });

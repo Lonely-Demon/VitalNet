@@ -1,24 +1,33 @@
 # VitalNet 🩺
 
-VitalNet is an offline-first clinical triage and briefing platform for rural
+VitalNet is an offline-first clinical triage and briefing prototype for rural
 health workers (ASHAs) and PHC doctors in India. A local machine-learning
-classifier triages patients into EMERGENCY / URGENT / ROUTINE instantly —
-online or fully offline — wrapped by a deterministic safety net and NEWS2
-floor that force-escalate unambiguous critical presentations independent of
-the model, and an LLM generates a structured clinical briefing (differential
-diagnoses, red flags, recommended actions) for the reviewing doctor. The
-triage level is never overridable by the LLM.
+classifier assigns EMERGENCY, URGENT or ROUTINE online or when the offline
+model is available. A deterministic safety net and NEWS2 floor can escalate
+cases independently of the model. The reviewing doctor receives a structured
+clinical briefing. Local
+briefing text works without a provider. Optional hosted text generation
+uses the existing triage result and cannot change it.
 
 > **Mid-migration:** this repo is partway through a TypeScript rebuild
 > (`docs/DECISIONS.md` §33). `packages/clinical-core` now holds a
 > re-architected version of this logic — a deterministic rules engine
 > that's *authoritative* (the model becomes advisory-only, prioritization
 > signal) — running in a new Supabase Edge Function backend (`apps/api`).
-> **`apps/api` has not received production traffic yet.** Every endpoint is
-> still served by the legacy FastAPI backend (`backend/app/`) with the
-> model-primary design described above, and that's what the rest of this
-> README documents unless stated otherwise. See "Architecture at a glance"
-> below.
+> FastAPI (`backend/app/`) remains the production runtime with the
+> model-primary design described above. The local candidate supports
+> whole-app Edge routing with `VITE_API_BACKEND=edge` and preserves hybrid
+> triage. Staging acceptance is pending.
+> [Edge cutover runbook](docs/DEPLOYMENT_RUNBOOK.md#edge-backend-cutover)
+
+## Evidence and readiness
+
+The referral workflow preserves earlier observations in a structured SBAR
+record. The research covers documentation gaps, a 2,000-case synthetic
+experiment on missing vitals, and a proposed controlled handoff comparison.
+Clinical validation and the staging rollout are pending.
+[Evidence review](docs/EVIDENCE_REVIEW.md) ·
+[Preproduction inspection](docs/PREPRODUCTION_EVIDENCE.md)
 
 ## 📚 Documentation map
 
@@ -39,6 +48,7 @@ docs — start with whichever matches what you're trying to do:
 | **[docs/TESTING_STRATEGY.md](./docs/TESTING_STRATEGY.md)** | What's tested, how, and how to add a test |
 | **[docs/SECURITY.md](./docs/SECURITY.md)** | Security model, threat summary, how to report a vulnerability |
 | **[docs/ENTERPRISE_ENGINEERING_CONTROLS.md](./docs/ENTERPRISE_ENGINEERING_CONTROLS.md)** | Product-wide engineering controls, CI/release gates, artifact integrity, and safety invariants |
+| **[backend/README.md](backend/README.md)** | FastAPI setup, startup schema contract and local tests |
 | **[docs/ONBOARDING.md](./docs/ONBOARDING.md)** | New-developer first-day checklist |
 | **[docs/GLOSSARY.md](./docs/GLOSSARY.md)** | Domain terms (ASHA, PHC, NEWS2, triage tiers, etc.) |
 | **[docs/DISASTER_RECOVERY.md](./docs/DISASTER_RECOVERY.md)** | RTO/RPO targets, restore procedures |
@@ -67,7 +77,8 @@ docs — start with whichever matches what you're trying to do:
   which keeps the offline model ~1 MB instead of a ~12 MB WASM runtime, so it
   runs comfortably on 2 GB-class devices over metered rural links. The **same
   trained model** runs in both places (golden-vector parity test enforced), so
-  online and offline triage never disagree. See `docs/DECISIONS.md` §§2-3 for
+  current conformance checks exercise online and offline agreement on the
+  committed synthetic cohort. See `docs/DECISIONS.md` §§2-3 for
   the full rationale.
 - **Deterministic safety-net escalation**: Independent of the trained
   model's own prediction, an explicit rule set force-escalates unambiguous
@@ -78,20 +89,23 @@ docs — start with whichever matches what you're trying to do:
 - **Real SHAP Risk Explanations**: Every prediction (outside the safety-net
   path) is explained using actual `shap.TreeExplainer` feature attributions
   for the model's own decision, translated into clinical language.
-- **AI Clinical Briefings**: A 4-tier LLM fallback chain (Groq Llama-3.3-70B
-  → Llama-3.1-8B → Gemini 2.5 Flash → Gemini 2.5 Flash-Lite) generates
-  differential diagnoses, red flags, and recommended actions. The triage
-  level and disclaimer are hard-locked post-generation — no LLM output can
-  change them.
+- **Clinical briefings** default to local text in the sample configuration.
+  Optional Groq processing requires separate review. Gemini is restricted to
+  explicitly opted-in synthetic development. See the
+  [processor evidence](docs/PROCESSOR_EVIDENCE.md) for restrictions.
 - **Offline-first PWA**: ASHA workers can fill out and submit intake forms
-  with no connectivity. Submissions queue in IndexedDB, drafts auto-save
-  (survives tab eviction on low-RAM Android tablets), and a background sync
-  drains the queue when connectivity returns.
+  with no connectivity. The IndexedDB outbox encrypts new events and queues
+  case submissions and consent revocation. Drafts and cached patient history
+  are scoped to the signed-in account. Active sessions retry delivery when
+  the submission backend becomes reachable.
 - **Priority Doctor Dashboard**: Real-time (Supabase Realtime) case feed,
   sorted EMERGENCY → URGENT → ROUTINE then by recency, with correct
   composite-keyset cursor pagination. Doctors can override the ML triage
   (with a required reason — feeds the retraining loop), record patient
-  outcomes, and refer cases to other facilities.
+  outcomes, and refer cases to other facilities. The local referral changes
+  add capacity confirmation, versioned SBAR with explicit missing data, and
+  one 48-hour follow-up for a completed transfer.
+  [Referral API](docs/API_REFERENCE.md)
 - **Web Push + escalation**: Doctors optionally subscribe to push
   notifications for new EMERGENCY cases; an admin-triggered (externally
   scheduled) endpoint re-escalates any EMERGENCY case still unreviewed past
@@ -107,11 +121,11 @@ docs — start with whichever matches what you're trying to do:
 - **Role-based access**: Four roles — `asha_worker`, `doctor`, `supervisor`,
   `admin` — enforced both via backend `require_role()` dependencies and
   Supabase Row Level Security. `supervisor` (modeled on NHM's real ASHA
-  Facilitator role) gets a facility-scoped, aggregate-only, non-PHI team
-  dashboard — see `docs/DECISIONS.md` §25. An Admin panel manages users
+  Facilitator role) gets an aggregate-only team dashboard and cannot access direct case rows,
+  export individual data, or revoke patient consent — see `docs/DECISIONS.md` §25. An Admin panel manages users
   (including CSV bulk onboarding), facilities, system stats, and the PHI
   audit log.
-- **Outbreak signals**: a lightweight EARS C1 aberration-detection
+- **Outbreak signals**: a lightweight EARS C2 aberration-detection
   dashboard over facility symptom counts — informational only, not a
   validated surveillance system (`docs/DECISIONS.md` §26).
 - **Protocol assistant**: a grounded guideline lookup tool (ANC schedule,
@@ -141,9 +155,8 @@ packages/clinical-core/   THE single source of clinical truth (TypeScript): Zod 
 apps/web/                 React 19 + Vite + Tailwind v4 PWA (offline-first, role-based
                            panels). Imports @vitalnet/clinical-core directly.
 apps/api/                 NEW backend: one Supabase Edge Function (Deno + Hono) running
-                           clinical-core in rules-first mode. NOT YET LIVE — every
-                           endpoint in apps/web's ENDPOINT_BACKEND map still resolves
-                           to 'legacy' below.
+                           clinical-core in rules-first mode. Optional Edge routing
+                           covers health, outbreak signals and facility listing.
 backend/                  LIVE (legacy) backend: FastAPI (Python) — app/api (routes),
                            app/core (config/auth/db), app/ml (classifier + feature
                            engineering, model-primary + safety net), app/services (LLM,
@@ -187,14 +200,13 @@ The manual, step-by-step version `setup.sh` automates:
 ### 1. Prerequisites
 - **Python 3.13** (production target — see `backend/runtime.txt`; 3.11+
   also works for local development)
-- **Node.js** (v20+ recommended)
+- **Node.js** (24 LTS recommended, matching CI) and **pnpm 9.15.9**
 - **A Supabase project** (PostgreSQL + Auth + Realtime) — VitalNet has no
   other database backend. Run every migration in
   `backend/supabase/migrations/` **in numeric order** against your
   Supabase project's SQL editor (or via the Supabase CLI).
-- **Groq API Key** (required — primary LLM tier)
-- **Gemini API Key** (optional — tiers 3/4 fallback; app starts and runs
-  fine without it, briefings just have fewer fallback tiers)
+- **Groq API Key** (optional for voice and external text features)
+- **Gemini API Key** (optional, synthetic development only, disabled by default)
 
 ### 2. Backend Setup
 ```bash
@@ -211,11 +223,11 @@ SUPABASE_URL=https://your-ref.supabase.co
 SUPABASE_ANON_KEY=your_anon_key_here
 SUPABASE_JWT_SECRET=your_jwt_secret_here
 SUPABASE_SERVICE_ROLE_KEY=your_service_role_key_here
-GROQ_API_KEY=your_groq_api_key_here
+EXTERNAL_PATIENT_TEXT_ENABLED=false
 CSRF_TOKEN=vitalnet-spa                    # must match the frontend's value
 ```
 Optional but worth knowing about (all documented in `backend/.env.example`):
-`GEMINI_API_KEY`, `FRONTEND_URL`/`CORS_ALLOWED_ORIGINS`, `ENVIRONMENT`,
+`GROQ_API_KEY`, `GEMINI_API_KEY`, `FRONTEND_URL`/`CORS_ALLOWED_ORIGINS`, `ENVIRONMENT`,
 `API_DOCS_ENABLED`, `RATE_LIMIT_STORAGE_URI` (Redis for multi-instance
 deployments), `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY`/`VAPID_SUBJECT` (Web
 Push — omit to disable push notifications entirely, Realtime still works),
@@ -232,7 +244,9 @@ classifier both loaded successfully.
 
 ### 3. Frontend Setup
 ```bash
-pnpm install --filter @vitalnet/web...   # from the repo root — pnpm workspace
+corepack pnpm --version          # must report 9.15.9 (packageManager pin)
+corepack pnpm install --frozen-lockfile --ignore-scripts   # from repo root
+corepack pnpm --filter @vitalnet/clinical-core run build
 ```
 
 Create `apps/web/.env.local` (see `apps/web/.env.example`):
@@ -257,9 +271,9 @@ account directly via the Supabase admin client — read the warning banner
 at the top of the file before running it.
 
 ### 5. Regenerating the ML classifier
-The classifier is trained and committed, not built at deploy time. Only
-regenerate it if you change `app/ml/clinical_features.py`,
-`packages/clinical-core/src/rules/` or `features.ts`:
+Deployment uses committed model artifacts. The current model and clinical
+rules are frozen. For a separately approved training study, run the
+training pipeline from the repository root:
 ```bash
 pnpm --filter @vitalnet/clinical-core build
 cd tools/training
@@ -311,15 +325,22 @@ pnpm --filter @vitalnet/web run build
 
 # apps/web — Playwright browser suite (local synthetic/mock mode or authorized staging only)
 cd apps/web && pnpm exec playwright test
+
+# From the repository root: workspace tests plus the training-pipeline smoke check
+cd ../.. && corepack pnpm test
 ```
 
 ---
 
 ## 🚢 Deployment
 
-### Railway (Backend — legacy, live)
-- Pre-configured with `Procfile`, `railway.toml`, and `runtime.txt`.
-- Set the required env vars (see §2 above) in the Railway dashboard.
+### FastAPI backend
+
+The repository includes a Railway configuration. Preproduction uses Render.
+Confirm the target in the [deployment runbook](docs/DEPLOYMENT_RUNBOOK.md).
+For the referral changes, reconcile the database and verify the workflow
+contract before deploying FastAPI. The application checks the contract at
+startup. [Preproduction inspection](docs/PREPRODUCTION_EVIDENCE.md)
 
 ### Vercel (Frontend)
 - The frontend source is `apps/web/`. The repository-root `vercel.json` describes a root-based monorepo build, while `apps/web/vercel.json` supplies the SPA rewrite used when Vercel’s Root Directory is `apps/web`.
@@ -328,16 +349,9 @@ cd apps/web && pnpm exec playwright test
 - The `vitalnet-preprod` project and Render preproduction API are the intended controlled test environment. A successful build or health check is not clinical validation.
 
 ### Supabase Edge Functions (apps/api — new backend, not yet live)
-- `supabase functions deploy api` from `apps/api/`, after `pnpm --filter
-  @vitalnet/clinical-core build` (bundles the relative dist/ dependency —
-  see `apps/api/README.md`).
-- CI has a manual (`workflow_dispatch`-only) deploy job:
-  `.github/workflows/api-edge-function.yml`'s `deploy` job. It does not fire
-  on push/PR — deploying is a deliberate action, gated on the
-  `SUPABASE_ACCESS_TOKEN`/`SUPABASE_PROJECT_REF` repo secrets being set.
-  Deploying does not, by itself, send it any production traffic — that's a
-  separate step (flipping an entry in `apps/web/src/api/base.js`'s
-  `ENDPOINT_BACKEND` map).
+- Build the self-contained Edge package and use the manual deployment
+  workflow for the reviewed target revision. Web routing is configured at
+  build time. See the [cutover runbook](docs/DEPLOYMENT_RUNBOOK.md#edge-backend-cutover).
 
 ### Branching for deployment
 Three long-lived branches: `main`, `dev` (active development — see
@@ -345,21 +359,11 @@ Three long-lived branches: `main`, `dev` (active development — see
 Don't develop directly on `main` — see `docs/DECISIONS.md` §9.
 
 ### Free-tier keep-alive jobs
-Running on free tiers end to end has two failure modes this repo works
-around (`docs/DECISIONS.md` §28):
-- **Supabase pauses a project after 7 days of no database activity.**
-  `.github/workflows/supabase-keepalive.yml` pings it every ~3 days. Set
-  repo secrets `SUPABASE_URL` and `SUPABASE_ANON_KEY` (Settings > Secrets
-  and variables > Actions > Secrets) to enable it.
-- **Free backend hosts (Render, etc.) spin down after ~10-15 min idle**,
-  causing a cold-start on the next request. `.github/workflows/
-  backend-keepalive.yml` pings `GET /api/health` every 10 minutes. Set repo
-  variable `BACKEND_HEALTH_URL` (same Settings page, Variables tab) to your
-  deployed backend's base URL once you have one. Read the workflow's own
-  comments before relying on it — GitHub's schedule trigger has documented,
-  sometimes-large delays, so a dedicated uptime monitor (UptimeRobot,
-  cron-job.org, etc.) is the more reliable fix if cold-starts are a real
-  problem in practice.
+
+The scheduled workflows make read-only checks against both Supabase projects
+every two days and check the Render preproduction health endpoint every ten
+minutes. The keep-alive schedule covers Render preproduction only.
+[Keep-alive configuration](docs/KEEPALIVE_OPERATIONS.md)
 
 ---
 

@@ -1,6 +1,6 @@
 // tests/helpers/mockBackend.js
 //
-// Shared Supabase-auth + legacy-API mocking for Playwright tests that need a
+// Shared Supabase-auth + application API mocking for Playwright tests that need a
 // logged-in page but must not depend on live credentials (CI's PR-triggered
 // jobs deliberately receive no secrets — see docs/TESTING_STRATEGY.md and
 // .github/workflows/ci.yml's build-frontend-pr comment). Route-interception
@@ -140,7 +140,7 @@ export async function mockAuthAndData(page, { role, facility_id = 'fac-1' }) {
   await page.route('**/realtime/v1/**', (route) => route.abort())
   await page.route('**/api/health**', (route) => fulfillJson(route, { body: { status: 'ok' } }))
 
-  await page.route('http://localhost:8000/api/**', (route) => {
+  await page.route(url => url.pathname.startsWith('/api/') || url.pathname.startsWith('/functions/v1/api/api/'), (route) => {
     const url = route.request().url()
 
     if (url.includes('/api/cases/mine')) {

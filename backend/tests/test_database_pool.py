@@ -43,6 +43,26 @@ def test_get_supabase_for_user_shares_persistent_transport():
     assert c1.postgrest.session._transport is c2.postgrest.session._transport
 
 
+def test_interleaved_user_reads_keep_separate_bearer_headers(monkeypatch):
+    """Exercise the actual SDK request builder without contacting Supabase."""
+    seen = []
+
+    def capture(self, request, **kwargs):
+        seen.append(request.headers["authorization"])
+        return httpx.Response(200, json=[], request=request)
+
+    monkeypatch.setattr(httpx.Client, "send", capture)
+    first = get_supabase_for_user("synthetic.first.token")
+    second = get_supabase_for_user("synthetic.second.token")
+    for client in (first, second, first):
+        client.table("facilities").select("id").limit(1).execute()
+    assert seen == [
+        "Bearer synthetic.first.token",
+        "Bearer synthetic.second.token",
+        "Bearer synthetic.first.token",
+    ]
+
+
 # ── REG-04: Prompt Injection Sanitization Hardening ───────────────────────────
 
 def test_sanitize_field_bracketed_role_tags():

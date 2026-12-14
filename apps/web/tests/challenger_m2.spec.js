@@ -1,26 +1,14 @@
 import { test, expect } from '@playwright/test'
 import { mockAuthAndData } from './helpers/mockBackend.js'
 
-test.use({ channel: 'chrome' })
+
 
 test.describe('Milestone M2 Adversarial Verification', () => {
   test.beforeEach(async ({ page }) => {
     await mockAuthAndData(page, { role: 'asha_worker' })
     await page.goto('/')
     await page.waitForLoadState('networkidle')
-    await page.evaluate(async () => {
-      const React = await import('react')
-      const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE
-      if (internals && !internals.H) {
-        internals.H = {
-          useCallback: (fn) => fn,
-          useMemo: (fn) => fn(),
-          useRef: (init) => ({ current: init }),
-          useState: (init) => [init, () => {}],
-          useEffect: () => {},
-        }
-      }
-    })
+
   })
 
   // =========================================================================
@@ -215,10 +203,10 @@ test.describe('Milestone M2 Adversarial Verification', () => {
   test.describe('Target 2: useDraftSave encryption and IntakeForm draft loading', () => {
     test('2.1: loadDraft returns null immediately when ownerId is null or undefined', async ({ page }) => {
       const result = await page.evaluate(async () => {
-        const { useDraftSave } = await import('/src/hooks/useDraftSave.js')
-        const hookNull = useDraftSave(null)
+        const { draftHarness } = await import('/tests/helpers/draftHarness.js')
+        const hookNull = draftHarness(null)
         const resNull = await hookNull.loadDraft()
-        const hookUndefined = useDraftSave(undefined)
+        const hookUndefined = draftHarness(undefined)
         const resUndefined = await hookUndefined.loadDraft()
         return { resNull, resUndefined }
       })
@@ -229,11 +217,11 @@ test.describe('Milestone M2 Adversarial Verification', () => {
 
     test('2.2: saveDraft encrypts payload with AES-GCM and stores ciphertext in IndexedDB', async ({ page }) => {
       const result = await page.evaluate(async () => {
-        const { useDraftSave } = await import('/src/hooks/useDraftSave.js')
+        const { draftHarness } = await import('/tests/helpers/draftHarness.js')
         const { getOfflineDB } = await import('/src/lib/offlineDB.js')
 
         const ownerId = 'adversarial-asha-777'
-        const hook = useDraftSave(ownerId)
+        const hook = draftHarness(ownerId)
 
         const testForm = {
           patient_name: 'Encrypted Child',
@@ -283,14 +271,14 @@ test.describe('Milestone M2 Adversarial Verification', () => {
 
     test('2.3: cross-worker draft decryption is blocked (returns null)', async ({ page }) => {
       const result = await page.evaluate(async () => {
-        const { useDraftSave } = await import('/src/hooks/useDraftSave.js')
+        const { draftHarness } = await import('/tests/helpers/draftHarness.js')
         const { decryptOutboxPayload } = await import('/src/lib/outbox.js')
         const { getOfflineDB } = await import('/src/lib/offlineDB.js')
 
         const legitimateOwner = 'legitimate-worker-1'
         const imposterOwner = 'imposter-worker-2'
 
-        const legitimateHook = useDraftSave(legitimateOwner)
+        const legitimateHook = draftHarness(legitimateOwner)
         await legitimateHook.saveDraft({
           patient_name: 'Secret PHI Patient',
           chief_complaint: 'Sensitive Complaint',
@@ -366,7 +354,7 @@ test.describe('Milestone M2 Adversarial Verification', () => {
 
     test('2.5: ADVERSARIAL REMEDIATION: When no draft exists at mount, draftLoadedRef must be marked to prevent auto-save from overwriting subsequent typing', async ({ page }) => {
       const result = await page.evaluate(async () => {
-        const { useDraftSave } = await import('/src/hooks/useDraftSave.js')
+        const { draftHarness } = await import('/tests/helpers/draftHarness.js')
         const { getOfflineDB } = await import('/src/lib/offlineDB.js')
 
         const ownerId = 'adversarial-typer-999'
@@ -396,7 +384,7 @@ test.describe('Milestone M2 Adversarial Verification', () => {
         let overwriteOccurred = false
 
         // Step 1: Component mounts with ownerId -> sets draftLoadedRef = true unconditionally
-        const hook1 = useDraftSave(ownerId)
+        const hook1 = draftHarness(ownerId)
         if (ownerId && !draftLoadedRef) {
           draftLoadedRef = true
           const initialDraft = await hook1.loadDraft()
@@ -417,7 +405,7 @@ test.describe('Milestone M2 Adversarial Verification', () => {
 
         // Step 5: Component re-renders because form changed.
         // loadDraft callback reference is memoized via useCallback
-        const hook2 = useDraftSave(ownerId)
+        const hook2 = draftHarness(ownerId)
 
         // Guard check in IntakeForm line 175:
         // if (!profileId || draftLoadedRef.current) return

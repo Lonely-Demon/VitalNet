@@ -122,13 +122,15 @@ be audited, not just inferred from source.
   `triage_level`, with the trained model becoming advisory-only. This is
   running today in `apps/api` (not yet receiving production traffic) —
   `backend/`'s live model-primary design, described above, is unchanged and
-  still what patients actually experience. The quantified behavioural delta
-  between the two (88/10,000 synthetic patients, including 51
-  EMERGENCY→URGENT downgrades — `packages/clinical-core/test/
-  conformance/report.md`) requires the sign-off in `docs/CLINICAL_REVIEW.md`
-  before any cutover, not just a passing test suite.
+  remains the baseline for production routing. The current committed
+  synthetic cohort has 2,000 records;
+  its delta report lists 15 changed tiers, including 9 EMERGENCY→URGENT
+  downgrades (`packages/clinical-core/test/conformance/RULES_FIRST_DELTA.md`).
+  The [cohort provenance](evaluation/CONFORMANCE_PROVENANCE.md) records
+  which runs these figures come from. A qualified clinician must still
+  review a matched packet and record sign-off before any cutover.
 - **Retraining is human-gated, never automatic:**
-  `scripts/retrain_from_outcomes.py` blends real doctor-recorded outcomes
+  `tools/training/retrain_from_outcomes.py` blends real doctor-recorded outcomes
   with synthetic data but does not auto-deploy; a human reviews the new
   model's metrics against the committed model card before it replaces the
   running model.
@@ -162,9 +164,9 @@ Documented here so the gap is never quietly forgotten:
 3. An actual CDSCO classification exercise (or the equivalent for whatever
    jurisdiction VitalNet is deployed in) conducted with qualified regulatory
    counsel, not inferred from this document.
-4. Institutional Ethics Committee / clinical-site sign-off appropriate to
-   the deployment context, before any real-patient use beyond a controlled
-   pilot with informed consent.
+4. An ethics determination, site authorization, and a consent approach
+   appropriate to the proposed workflow before a controlled real-patient
+   evaluation. [India governance evidence](INDIA_GOVERNANCE_EVIDENCE.md)
 
 None of the above can be completed by an autonomous coding pass — they
 require real data, real institutional review, and real legal engagement.

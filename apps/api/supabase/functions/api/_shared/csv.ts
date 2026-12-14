@@ -43,3 +43,42 @@ export function toCsv(columns: string[], rows: Array<Record<string, unknown>>): 
   }
   return lines.join("\n") + "\n";
 }
+
+// Read one page ahead at most. Query the first page before sending headers,
+// so an unavailable database still produces the route's normal JSON error.
+export async function streamCsv(
+  columns: string[],
+  pageSize: number,
+  fetchPage: (offset: number) => Promise<Array<Record<string, unknown>>>,
+  audit: (rowCount: number, completed: boolean) => Promise<void>,
+): Promise<ReadableStream<Uint8Array>> {
+  let page: Array<Record<string, unknown>> | null = await fetchPage(0);
+  let count = 0;
+  let finished = false;
+  const encoder = new TextEncoder();
+  async function finish(completed: boolean) {
+    if (finished) return;
+    finished = true;
+    await audit(count, completed);
+  }
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const rows = page ?? await fetchPage(count);
+        page = null;
+        if (finished) return;
+        const csv = toCsv(columns, rows);
+        controller.enqueue(encoder.encode(count === 0 ? csv : csv.slice(csv.indexOf("\n") + 1)));
+        count += rows.length;
+        if (rows.length < pageSize) {
+          await finish(true);
+          controller.close();
+        }
+      } catch (error) {
+        await finish(false);
+        throw error;
+      }
+    },
+    cancel: () => finish(false),
+  });
+}

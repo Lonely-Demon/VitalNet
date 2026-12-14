@@ -11,23 +11,25 @@ subsystem. **Tier 2** = clear value, larger effort or a new external
 dependency. **Tier 3** = high value but speculative/large scope — needs a
 product decision before implementation starts.
 
+The proposals under **Why (original)** and the older implementation
+checklists record the design at the time. Consult the current section status
+and the [repository status](docs/REPOSITORY_STATUS.md) for the latest code,
+test results, and deployment boundaries. The
+[evidence review](docs/EVIDENCE_REVIEW.md) covers the pending release gates.
+
 ---
 
 ## Tier 1 — Do first
 
 ### 1.1 Version-controlled Supabase migrations + RLS policies — ✅ DONE
 
-**Status**: Implemented in the round-3 reconciliation. Migrations now live
-in `backend/supabase/migrations/` (`phase10_realtime_setup.sql`,
-`phase15_data_security_hardening.sql`, `phase16_llm_review_fields.sql`) —
-idempotent, hand-written SQL covering schema constraints, indexes, the
-`case_reviews` and `phi_audit_log` tables, consent-capture columns, and the
-actual RLS policies (documented in `CODEBASE_MAP.md` §5). Steps 1-2 and 5-8
-below (Supabase CLI linking, `supabase db pull` reconciliation workflow, CI
-lint job) are not yet done — the migrations are hand-written and applied
-manually via the SQL editor rather than through the CLI push/pull workflow.
-That remains a reasonable follow-up but the core structural gap (schema/RLS
-unauditable from the repo) is closed.
+**Status**: Version-controlled SQL under `backend/supabase/migrations/`
+covers schema and RLS. CI replays the snapshot and subsequent migrations
+on disposable PostgreSQL, with role and referral checks. A separate live
+fingerprint check reports configured-environment drift. The December
+preproduction review found ten gaps and reproduced them in a local
+rehearsal. [Testing strategy](docs/TESTING_STRATEGY.md) ·
+[Preproduction inspection](docs/PREPRODUCTION_EVIDENCE.md)
 
 **Why (original)**: The audit that produced this roadmap found that VitalNet's entire
 database schema and every Row Level Security policy exist only inside the
@@ -43,42 +45,10 @@ system is unauditable from this repository.
 
 **Effort**: Medium (mostly one-time setup + migrating existing state).
 
-**Implementation**:
-1. Install the Supabase CLI locally: `npm install -g supabase` (or use
-   `npx supabase`).
-2. `supabase login`, then `supabase link --project-ref <your-ref>` from
-   the repo root.
-3. Pull the CURRENT live schema and policies into a baseline migration:
-   `supabase db pull` — this generates
-   `supabase/migrations/<timestamp>_remote_schema.sql` capturing exactly
-   what's live today (tables, columns, RLS policies, triggers, the
-   `triage_priority` generated column, the Realtime publication). Review
-   this file carefully — it's your ground truth for what's actually
-   deployed.
-4. Commit `supabase/` (config.toml + migrations/) to the repo. Add a
-   `supabase/.gitignore` entry for `.branches/` and any local-only state
-   per Supabase CLI docs.
-5. From this point forward, EVERY schema or RLS change goes through:
-   `supabase migration new <descriptive_name>` → hand-write the SQL → test
-   against a local Supabase instance (`supabase start` / `supabase db
-   reset`) → `supabase db push` to apply to the linked project → commit the
-   migration file. Never edit the schema via the Supabase dashboard UI
-   directly again except in a genuine emergency, and if you do, immediately
-   follow up with `supabase db pull` to reconcile.
-6. Update `AGENTS.md`'s Database section to state this as the required
-   workflow (mirroring what `docs/ARCHITECTURE_RESTRUCTURE.md` §3.3 already
-   proposed but was apparently never executed).
-7. Add a CI job (or at minimum a documented manual step before merging any
-   PR that touches `supabase/migrations/`) that runs `supabase db lint` and
-   applies migrations to a throwaway/staging project to catch syntax errors
-   before they hit production.
-8. Once migrations exist, write the actual RLS policies down explicitly in
-   `CODEBASE_MAP.md` §5 replacing the "inferred, not authoritative" caveat
-   with real policy descriptions.
-
-**Acceptance check**: A fresh Supabase project, given only this repo and
-`supabase db push`, should end up with an access-control posture
-identical to production.
+**Current workflow**: Add a numbered migration under
+`backend/supabase/migrations/`. Verify replay, role behavior, and the
+intended upgrade path before reconciling any hosted migration ledger.
+[Deployment runbook](docs/DEPLOYMENT_RUNBOOK.md)
 
 ---
 
@@ -441,9 +411,17 @@ before investing here.
 
 ---
 
-### 2.3 Inter-facility referral workflow — ✅ DONE
+### 2.3 Inter-facility referral workflow
 
-**Status**: Implemented per spec. Migration `phase19_referrals.sql` adds the
+**Current status**: The base flow exists on `dev`. The local candidate
+requires confirmation for a full destination, returns a conflict when the
+last-seen capacity is stale, persists a deterministic `sbar.v2` snapshot,
+enforces one active transfer per case, and schedules a 48-hour follow-up on
+completion. Migration and preproduction acceptance are pending.
+[API contract](docs/API_REFERENCE.md) ·
+[Preproduction inspection](docs/PREPRODUCTION_EVIDENCE.md)
+
+**Original implementation**: Migration `phase19_referrals.sql` adds the
 `referrals` table (`case_id`, `referred_by`, `referring_facility_id`,
 `receiving_facility_id`, `reason`, `urgency`, `status`, timestamps) with RLS
 (visible to admin globally or a doctor on either side of the referral;
@@ -832,19 +810,20 @@ is docs/DECISIONS.md §25.
 ### 1c.1 Supervisor role + team-metrics dashboard — ✅ DONE
 
 **Status**: Implemented. Fourth role `supervisor`, modeled on NHM's real
-ASHA Facilitator role (docs/DECISIONS.md §25) — facility-scoped,
-aggregate-only, non-PHI. `GET /api/supervisor/team-metrics`
+ASHA Facilitator role. Current access is aggregate-only and defaults to
+organisation-wide totals, with an optional facility filter. Phase 53
+blocks supervisor access to direct case rows, individual data exports and
+consent revocation (docs/DECISIONS.md §§25, 48). `GET /api/supervisor/team-metrics`
 (`app/api/routes/supervisor_routes.py`) returns per-ASHA-worker submission
 count, needs_review/contraindication/deterioration rates, and tier
-distribution, using one narrow `supabase_admin` aggregate query (same
-exception class as §20/§22). `SupervisorPanel.jsx`/`TeamMetrics.jsx` render
+distribution, through the caller-scoped `fn_team_metrics` RPC. `SupervisorPanel.jsx`/`TeamMetrics.jsx` render
 it; `AdminUsers.jsx`/`admin_routes.py` widened to provision the role.
 
 ### 1c.2 Outbreak early-warning dashboard — ✅ DONE
 
-**Status**: Implemented. CDC's EARS C1 method (docs/DECISIONS.md §26): a
-(facility, symptom) pair is flagged when today's count exceeds the 7-day
-trailing baseline mean + 3 standard deviations, gated by a minimum floor.
+**Status**: The current EARS C2 implementation uses seven historical days
+with a two-day guard band, a minimum count and a variance floor. The
+earlier C1 design is recorded in docs/DECISIONS.md §26.
 `GET /api/outbreak/signals` (`app/api/routes/outbreak_routes.py`), visible
 to `doctor`/`supervisor`/`admin`. `OutbreakSignals.jsx` is shared across
 Doctor/Supervisor/Admin panels. Informational only — explicitly not framed
@@ -1053,39 +1032,14 @@ new data collection**, just visualisation of rows already in `case_records`.
 
 ### 4.6 Structured SBAR handoff note for referrals — ✅ DETERMINISTIC HANDOFF IMPLEMENTED (PR #124)
 
-**Status**: PR #124 adds a deterministic Python SBAR builder, the referral persistence migration, Edge/API parity, a locally editable draft in `ReferralsPanel`, and clipboard copy. The draft is built only from recorded case/referral fields and is designed to avoid invention. Optional LLM polishing from the original specification is not implemented; deterministic text remains the authoritative offline fallback.
-
-**Why**: The referral workflow (§2.3) records *that* a patient was referred,
-but the receiving facility gets no structured clinical handoff — the single
-biggest cause of information loss at a rural referral. SBAR
-(Situation-Background-Assessment-Recommendation) is the global standard
-handoff format. Auto-drafting an SBAR from data the case *already contains*
-(vitals, symptoms, triage, briefing) gives the receiving clinician a
-complete, skimmable summary and makes the referral genuinely useful, not
-just a status change.
-
-**Effort**: Medium.
-
-**Implementation**:
-1. **Deterministic draft first** (no LLM dependency for the core): a pure
-   function `buildSbar(caseRecord)` assembling S/B/A/R sections from
-   structured fields — Situation (age/sex/chief complaint/duration),
-   Background (known conditions, current meds, prior visits via patient key),
-   Assessment (triage tier + risk driver + any flags), Recommendation
-   (referral reason + urgency). Works fully offline, no network.
-2. **Optional LLM polish** (online only, additive): reuse the existing
-   4-tier LLM fallback (`llm.py`) to smooth the deterministic draft into
-   prose — but the deterministic SBAR is always the fallback and is never
-   *replaced* by the LLM, only reworded; the triage tier stays hard-locked
-   exactly as the briefing does.
-3. **Delivery**: render the SBAR on the referral detail view for both
-   referring and receiving facility; offer "copy to clipboard" and include it
-   in the CSV export (§1b.3). Persist the deterministic SBAR text on the
-   `referrals` row so it's available offline at the receiving end.
-4. **Tests**: assert `buildSbar` produces all four sections from a fixture
-   case and never emits PHI beyond what the case already contains; assert the
-   triage tier in the SBAR always equals the case's tier (the hard-lock
-   invariant).
+PR #124 introduced persisted deterministic SBAR drafts and clipboard copy.
+The current candidate formats the draft on the API from recorded case and
+referral fields. Both formatters use `sbar.v2` and identify a lone blood
+pressure measurement. Authorized referral readers can review and locally
+edit the draft for copying. The saved draft and version are separate from
+the clipboard text. See the [referral API](docs/API_REFERENCE.md) for the
+current contract and the [handoff evidence review](docs/EVIDENCE_REVIEW.md)
+for the proposed comparison with structured paper handoff.
 
 ### 4.7 Confidence-and-acuity review routing for the doctor queue — ✅ IMPLEMENTED (PR #123)
 
@@ -1208,8 +1162,8 @@ correctness.
 ### Launch blocker: hi/ta translations are English placeholders
 
 **This blocks any pilot where ASHA workers or doctors are not comfortable
-working in English.** `hi.json`/`ta.json` are currently byte-for-byte
-copies of `en.json` (`apps/web/src/locales/README.md`,
+working in English.** All 146 strings in each of `hi.json` and `ta.json` currently repeat the
+English wording (`apps/web/src/locales/README.md`,
 `docs/DECISIONS.md` §10) — selecting Hindi or Tamil in the language
 switcher changes `document.documentElement.lang` and persists the
 preference, but every displayed string, including every symptom label and

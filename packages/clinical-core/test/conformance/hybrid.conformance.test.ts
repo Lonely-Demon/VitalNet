@@ -13,7 +13,7 @@ import type { TreeJson } from "../../src/treeEvaluator.js";
 
 const conformanceDir = resolve(__dirname);
 const patientsPath = resolve(conformanceDir, "patients_with_python_tier.jsonl");
-const reportPath = resolve(conformanceDir, "REPORT.md");
+const reportPath = resolve(conformanceDir, "report.md");
 const rulesFirstReportPath = resolve(conformanceDir, "RULES_FIRST_DELTA.md");
 const rootDir = resolve(conformanceDir, "..", "..", "..", "..");
 const treesPath = resolve(rootDir, "apps", "web", "public", "models", "triage_trees.json");
@@ -80,7 +80,7 @@ describe.skipIf(!existsSync(patientsPath))(
       const lines = [
         "# Hybrid-mode conformance report",
         "",
-        `Generated from ${n} synthetic patients (backend/scripts/export_conformance_patients.py, seed 20260711).`,
+        `Generated from ${n} synthetic patients (tools/training/export_conformance_patients.py, seed 20260711).`,
         `Each was labeled by Python's \`predict_triage\` (production, pre-migration) and replayed through`,
         "clinical-core's `triage()` in `hybrid` mode (safety-net override -> trained model -> NEWS2 floor —",
         "the same order as the Python path).",
@@ -115,7 +115,7 @@ describe.skipIf(!existsSync(patientsPath))(
 
     // Informational only (not a pass/fail gate): quantifies how the TARGET
     // architecture (rules_first — rules engine 100% authoritative, model
-    // advisory-only) would have triaged the same 10k patients differently
+    // advisory-only) would have triaged the same synthetic cohort differently
     // from today's production (Python predict_triage, replayed above as the
     // hybrid-mode baseline). This is the delta DECISIONS §33 must record
     // when rules_first ships (Phase 4) — generated here because the same
@@ -146,7 +146,7 @@ describe.skipIf(!existsSync(patientsPath))(
       const lines = [
         "# Rules-first vs. production-Python triage delta report",
         "",
-        `Generated from the same ${n} synthetic patients as REPORT.md.`,
+        `Generated from the same ${n} synthetic patients as report.md.`,
         "Compares Python's `predict_triage` (production baseline) against clinical-core's `triage()` in `rules_first` mode",
         "(the Phase 4 target architecture, where clinical-core rules are 100% authoritative and the model is advisory).",
         "",

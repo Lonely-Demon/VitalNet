@@ -145,10 +145,10 @@ Deno.test("sanitizeMedicalText: discards an unterminated script fragment", () =>
 
 // ── formatRiskDriver ───────────────────────────────────────────────────────
 
-Deno.test("formatRiskDriver: no fired rules describes a routine presentation", () => {
+Deno.test("formatRiskDriver: model decisions retain the assigned tier without inventing an assessment", () => {
   assertEquals(
-    formatRiskDriver("ROUTINE", []),
-    "No escalation rule fired — routine presentation. Classified as ROUTINE.",
+    formatRiskDriver("EMERGENCY", [], "heart_rate"),
+    "Model classified this case as EMERGENCY. Leading model feature: heart rate.",
   );
 });
 
@@ -198,7 +198,7 @@ Deno.test("computeNeedsReview: still true when other signals flag but the model 
 
 import { sanitizeDoctorNotes } from "../routes/cases.ts";
 import { triage } from "@vitalnet/clinical-core";
-import { FEATURE_NAMES, TRIAGE_TREES } from "../_shared/model.ts";
+import { classifySubmission, FEATURE_NAMES, TRIAGE_TREES } from "../_shared/model.ts";
 
 Deno.test("sanitizeDoctorNotes: does not escape HTML entities and strips control chars (REG-09)", () => {
   assertEquals(
@@ -351,13 +351,15 @@ Deno.test("REG-02, REG-05: POST /api/cases/sms-gateway accepts verified webhook 
     const payload = capturedPayload as Record<string, unknown> | null;
     assertEquals(payload !== null, true);
     if (payload) {
-      assertEquals(typeof payload.submitted_by, "string");
+      assertEquals(payload.submitted_by, null);
       assertEquals(payload.facility_id, "00000000-0000-0000-0000-000000000042");
       assertEquals(payload.patient_name, "Emergency Patient (SMS)");
       assertEquals(payload.patient_location, "Community (SMS Intake)");
       assertEquals(payload.complaint_duration, "acute (<24h)");
-      // ROUTINE maps to 2 under case_records_triage_priority_map_check
-      assertEquals(payload.triage_priority, 2);
+      // PostgreSQL generates priority. Client IDs do not satisfy the patient key constraint.
+      assertEquals("triage_priority" in payload, false);
+      assertEquals(payload.patient_key, null);
+      assertEquals(payload.llm_status, "fallback");
     }
   } finally {
     globalThis.fetch = original;
@@ -442,4 +444,95 @@ Deno.test("triage: infant with age_months accurately resolves fractional years",
   assertEquals(result.tier, "EMERGENCY");
   const firedNeonatal = result.firedRules.some((r) => r.id === "neonatal_fever");
   assertEquals(firedNeonatal, true);
+});
+
+Deno.test("submission uses the frozen Python hybrid tier on a known rules-first disagreement", () => {
+  // Synthetic fixture row 105, indexed from zero. Freeze its reference month.
+  const { result, lowConfidence } = classifySubmission({
+    patient_age: 95,
+    patient_sex: "female",
+    bp_systolic: null,
+    bp_diastolic: null,
+    spo2: 92,
+    heart_rate: 112,
+    temperature: 37.7,
+    symptoms: ["breathlessness", "high_fever", "severe_headache", "severe_abdominal_pain"],
+    chief_complaint: "Breathlessness / difficulty breathing",
+    complaint_duration: "Less than 1 hour",
+    location: "Chennai City",
+    known_conditions: "",
+    current_medications: "",
+    _reference_month: 7,
+  });
+  assertEquals(result.mode, "hybrid");
+  assertEquals(result.tier, "EMERGENCY");
+  assertEquals(result.model?.tier, "EMERGENCY");
+  assertEquals(lowConfidence, false);
+});
+
+Deno.test("SMS intake returns a retryable failure if storage rejects the stub", async () => {
+  initTestConfig();
+  const original = globalThis.fetch;
+  globalThis.fetch = (input) =>
+    Promise.resolve(
+      String(input).includes("fn_rate_limit")
+        ? Response.json(true)
+        : Response.json({ message: "failure" }, { status: 400 }),
+    );
+  try {
+    const response = await cases.request("/api/cases/sms-gateway", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-SMS-Webhook-Token": "test-scheduler-token" },
+      body: JSON.stringify({ body: "TRIAGE 30 M high_fever", facility_id: "00000000-0000-0000-0000-000000000042" }),
+    });
+    assertEquals(response.status, 503);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+import { SignJWT } from "jose";
+
+Deno.test("submission rejects a different client_id before replaying a previous event", async () => {
+  const secret = "synthetic-signing-key-of-at-least-32-bytes";
+  initTestConfig({ supabaseJwtSecret: secret });
+  const token = await new SignJWT({ sub: crypto.randomUUID() }).setAudience("authenticated")
+    .setExpirationTime("1h").setProtectedHeader({ alg: "HS256" }).sign(new TextEncoder().encode(secret));
+  const original = globalThis.fetch;
+  let lookups = 0;
+  globalThis.fetch = (input) => {
+    const path = new URL(input instanceof Request ? input.url : input).pathname;
+    if (path.endsWith("/fn_rate_limit")) return Promise.resolve(Response.json(true));
+    if (path.endsWith("/profiles")) {
+      return Promise.resolve(Response.json({ role: "asha_worker", facility_id: "local", is_active: true }));
+    }
+    lookups++;
+    return Promise.resolve(Response.json({ response: { id: "prior" } }));
+  };
+  try {
+    const res = await cases.request("/api/submit", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "X-Event-Id": crypto.randomUUID(),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        client_id: crypto.randomUUID(),
+        patient_name: "Synthetic",
+        patient_age: 41,
+        patient_sex: "male",
+        chief_complaint: "Headache",
+        complaint_duration: "1 day",
+        location: "Test",
+        consent_captured: true,
+        symptoms: [],
+      }),
+    });
+    assertEquals(await res.json(), { detail: "X-Event-Id must match client_id" });
+    assertEquals(res.status, 400);
+    assertEquals(lookups, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

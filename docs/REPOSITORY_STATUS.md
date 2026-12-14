@@ -1,6 +1,8 @@
 # VitalNet — Repository Status and Maintenance Guide
 
-> **Last verified:** 2026-08-22
+> **Repository review:** 2026-12-13. Deployment checks and suite counts below
+> are historical snapshots; they were not rerun as part of this documentation
+> update.
 >
 > This document describes the current repository and deployment posture. It is
 > the short operational companion to `CODEBASE_MAP.md`, not a replacement for
@@ -8,13 +10,53 @@
 > documents. Historical audit and rebuild documents remain historical records;
 > always prefer the current-state documents listed below when making decisions.
 
+## Pending referral rollout
+
+**Hold the rollout.** The 13 December 2026 [preproduction inspection](PREPRODUCTION_EVIDENCE.md)
+found missing prerequisites from phases 42, 43 and 47 as well as the new
+55–56 changes. Resolve earlier drift first. Run
+`backend/supabase/workflow_preflight.sql` with a migration operator account
+after reconciliation. A ready environment returns zero rows.
+
+Before deploying the API changes, review the count of cases with multiple
+active referrals in the target environment. This read-only query returns
+only an aggregate.
+
+```sql
+SELECT count(*) AS conflicting_cases FROM (
+  SELECT case_id FROM public.referrals
+  WHERE status IN ('pending', 'acknowledged', 'patient_arrived')
+  GROUP BY case_id HAVING count(*) > 1
+) AS conflicts;
+```
+
+If the count is nonzero, stop and have the responsible team reconcile the
+transfers. Phase 55 creates a unique index and will fail on duplicates.
+Apply phase 55 followed by phase 56 in a reviewed migration window before
+starting the new FastAPI build. Verify `public.workflow_contract_ready()`
+returns true under the anonymous role. Exercise a synthetic transfer on
+staging and verify one follow-up on the originating case. Phase 55 revokes
+the old scheduling RPC, so rehearse rollback with the prior API before
+promotion. The disposable PostgreSQL replay does not establish live status.
+
 ## Current status
 
 VitalNet is an offline-first clinical triage decision-support prototype for ASHA community health workers and PHC clinicians in rural India. It is **not clinically validated software** and must not be presented as such.
 
-The approved engineering refinement cycle is complete on `dev`. The current `dev` branch contains the merged review-routing, cross-visit trends, deterministic SBAR handoff, governance-gated paediatric capture, localization-review infrastructure, browser-test harness correction, and documentation closeout work. The preproduction `test` branch contains the verified refinement package for controlled testing.
+Remote `dev` was checked at commit `983b936` (PR #178).
+It includes the earlier feature refinements, Phase 53 authorization and
+database hardening, and Phase 54 indexing and synchronization changes. The
+referral reliability, workflow startup contract, provider restrictions and
+evidence work described here are local changes based on that commit. They
+have local verification and are pending hosted acceptance.
 
-Agy-owned PR #116 remains a separate, research-only pull request and is intentionally **not** part of the merged `dev` or `test` package. Its synthetic model-contract study must not be treated as production behavior or clinical evidence.
+The 13 December metadata inspection found ten missing or inactive
+prerequisites in preproduction. A disposable PostgreSQL 16 reconstruction
+reproduced all ten, then cleared them by applying phases 42, 43, 47, 55 and
+56. See the [preproduction evidence](PREPRODUCTION_EVIDENCE.md) for the inspection
+and [recovery rehearsal](../backend/tests/sql/rehearse_workflow_recovery.sh)
+for the reconstruction. The synthetic evaluation fix from PR #116 is in
+`dev` at `fb9b9cb`. It updates the research harness and reference labels.
 
 ## Architecture and ownership map
 
@@ -23,7 +65,7 @@ Agy-owned PR #116 remains a separate, research-only pull request and is intentio
 | Live backend | `backend/app/` | Legacy FastAPI backend; remains the live/runtime authority until an explicitly governed cutover |
 | Shared clinical logic | `packages/clinical-core/src/` | TypeScript rules, schema, feature engineering, tree evaluator, and citations; consumed by the web app and Edge Function backend |
 | Web application | `apps/web/` | React/Vite PWA with offline outbox, role panels, localization, and browser tests |
-| Edge Function backend | `apps/api/supabase/functions/api/` | Implemented and tested, but not cut over to production traffic |
+| Edge Function backend | `apps/api/supabase/functions/api/` | Implemented and unit-tested; preproduction live integration acceptance is not recorded; no production cutover |
 | Model training/evaluation | `tools/training/` | Research and engineering tooling; real datasets and reports remain local-only and gitignored |
 | Database schema | `backend/supabase/migrations/` | Version-controlled SQL migration source; changes require migration review and drift checks |
 | Historical evidence | `docs/security-audits/`, `docs/REBUILD_INSTRUCTIONS.md`, `docs/IMPROVEMENTS.md` | Read-only archaeology; findings require cross-checking against current code |
@@ -41,26 +83,44 @@ The production model remains frozen. Do not retrain, tune, alter thresholds, cha
 | Vercel `vital-net` | Separate frontend project used for preview/production aliases | Project Root Directory is `apps/web`; its workspace-aware Build Command must build `clinical-core` before the web bundle |
 | Render preproduction API | `vitalnet-preprod-api.onrender.com` | Read-only health checks are allowed; no patient submissions without a separately authorized test protocol |
 
+`VITE_API_BACKEND=edge` enables whole-app routing in the local candidate.
+Explicit `legacy` routes the whole app to FastAPI. With the mode unset,
+the previous health, outbreak and facility-list reads continue to use Edge
+only when its base URL is configured. The candidate uses the shared frozen
+hybrid evaluator for Edge intake and requires the phase 58 database contract.
+Hosted staging acceptance and rollback rehearsal are pending.
+[Edge backend cutover](DEPLOYMENT_RUNBOOK.md#edge-backend-cutover)
+
 The Vercel project setting and the tracked root `vercel.json` are related but not identical configuration surfaces. If either changes, update the deployment documentation and verify both `vitalnet-preprod` and the relevant preview project. Do not select or trigger Production while repairing Preview/Pre-Production deployments.
 
 The last recorded read-only preproduction checks returned HTTP 200 for the frontend, HTTP 200 with `status: ok` from `/api/health`, and HTTP 200 for the synthetic ASHA CORS preflight. These are historical verification results, not a guarantee of continuous availability.
 
 The selected keep-alive scope is documented in `docs/KEEPALIVE_OPERATIONS.md`: read-only database activity for both production and preproduction Supabase projects, plus a best-effort `/api/health` check for the preproduction Render backend. Production Render is intentionally excluded because both services use the shared Free instance-hour budget and continuous warming would exceed it.
 
+The production FastAPI deployment is documented as Railway in `README.md`;
+Render is the preproduction API host. The disaster-recovery runbook still
+needs an isolated synthetic restore and rollback rehearsal. Its RTO/RPO
+figures are targets only, not measured recovery results; confirm provider,
+backup access, and the target environment with the operator before using
+the procedural commands.
+
 ## Verified engineering baseline
 
-| Verification area | Last recorded result |
+| Verification area | Recorded candidate result |
 |---|---:|
-| Synthetic training/evaluation suite | 184 passed |
-| Python backend suite | 133 passed |
-| Clinical-core suite | 66 passed |
-| Localization manifest suite | 2 passed |
-| Frontend browser suite | 25/25 passed after PR #128 |
-| Clinical-core direct build | Passed |
-| Vite production build | Passed |
-| Final Preview/Pre-Production Vercel deployment | `READY` on `test` commit `4fdeda6` |
+| Python backend tests, excluding live E2E | 391 passed |
+| Edge function tests | 244 passed |
+| Clinical-core tests | 250 passed |
+| Web unit tests | 59 passed |
+| Chromium tests selected by CI | 20 passed |
+| Python and Deno dependency audits | Clean locally |
+| PostgreSQL 16 migration replay, RLS, referral and continuity checks | Passed through phase 58 |
+| Selective reconstruction of preproduction gaps | Ten reproduced and cleared locally |
+| Vite build and training smoke | Passed locally |
 
-These counts are repository verification evidence, not clinical performance claims. They must be updated whenever the relevant suites or test harnesses change.
+These results cover the local candidate and synthetic fixtures. The
+[preproduction report](PREPRODUCTION_EVIDENCE.md) records the observed
+provider state and hosted checks to rerun.
 
 ## Evaluation and data boundary
 
@@ -74,6 +134,13 @@ The paediatric advisory is disabled by default and requires a qualified clinical
 
 The new Edge Function backend and rules-first mode must not receive production traffic until the clinical review and release gates in `docs/CLINICAL_REVIEW.md`, `docs/CLINICAL_GOVERNANCE.md`, and `docs/evaluation/CLINICAL_GOVERNANCE_PARTNERSHIP_PATHWAY.md` are satisfied.
 
+Reliability targets in `docs/SLO.md` remain unmeasured. Metrics are exposed
+by the backend, but this repository does not provision a Prometheus
+scraper, alert receiver, or on-call owner. Before a pilot, capture an
+aggregate-only synthetic baseline for request latency/errors, offline
+queue age and delivery, and degraded-service duration; exercise one alert
+to a named owner and record the evidence without patient identifiers.
+
 ## Documentation source-of-truth hierarchy
 
 | Question | Use first |
@@ -83,6 +150,7 @@ The new Edge Function backend and rules-first mode must not receive production t
 | What does an endpoint accept/return? | `docs/API_REFERENCE.md` |
 | How do I build or test it? | `README.md`, package README, `docs/TESTING_STRATEGY.md` |
 | What is safe to change clinically? | `docs/CLINICAL_REVIEW.md`, `docs/CLINICAL_GOVERNANCE.md`, `backend/app/ml/MODEL_CARD.md` |
+| What supports the handoff claim? | [Evidence review](EVIDENCE_REVIEW.md) and [referral evidence](REFERRAL_EVIDENCE.md) |
 | What data may be used for evaluation? | `docs/EVALUATION_DATA_BOUNDARY.md` and the relevant source card |
 | What happened historically? | `docs/security-audits/`, `docs/REBUILD_INSTRUCTIONS.md`, `docs/IMPROVEMENTS.md` |
 

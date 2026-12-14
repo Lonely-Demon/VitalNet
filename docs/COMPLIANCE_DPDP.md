@@ -1,8 +1,8 @@
 # VitalNet — Digital Personal Data Protection Act (DPDP), 2023 Mapping
 
-VitalNet processes health data of rural patients in India, so India's
-Digital Personal Data Protection Act, 2023 (DPDP Act) is the primary data
-protection law it must map against. This document records how VitalNet's
+VitalNet may process health data of patients in India, so India's
+Digital Personal Data Protection Act, 2023 (DPDP Act) is one important data
+protection law to assess. This document records how VitalNet's
 existing architecture maps to the Act's obligations, what's implemented in
 code today, and what remains a documented gap. It is a working compliance
 map maintained by engineering, **not a legal opinion** — a real deployment
@@ -10,6 +10,15 @@ handling real patient data must have this reviewed by qualified counsel
 before going live.
 
 ## Roles under the Act
+
+**Status snapshot (13 December 2026):** the Act and the Digital Personal Data
+Protection Rules, 2025 have staggered commencement schedules. The schedule
+identifies provisions effective on publication, a one-year tranche, and a
+remaining eighteen-month tranche. I could not independently authenticate the
+original Gazette PDFs and publication dates during this review, so this note
+does not assert which tranche is in force on this calendar date. Before
+relying on commencement status, verify the Gazette notice and Rules directly;
+see [INDIA_GOVERNANCE_EVIDENCE.md](INDIA_GOVERNANCE_EVIDENCE.md).
 
 - **Data Fiduciary** — the organisation operating VitalNet (determines
   purpose and means of processing). This is whoever deploys and operates a
@@ -27,8 +36,7 @@ before going live.
 
 ## Lawful basis for processing
 
-Processing patient vitals/symptoms/outcome data relies on **consent**
-captured at the point of intake:
+The present product schema captures **consent** at the point of intake:
 
 - `IntakeForm.consent_captured` / `consent_captured_at`
   (`app/models/schemas.py`) — the schema-level validator
@@ -44,8 +52,8 @@ captured at the point of intake:
   organisation, not something code can enforce.
 - **Minors:** several supported symptom/vital profiles are explicitly
   paediatric (`clinical_features.py` age-banding, neonatal-fever safety-net
-  rule). The Act requires **verifiable guardian consent** for a child's
-  personal data. VitalNet does not currently have a separate
+  rule). Once the relevant provisions commence, the Act and Rules require
+  verifiable parental consent subject to prescribed exceptions. VitalNet does not currently have a separate
   "guardian consent" field distinct from `consent_captured` — this is a
   known gap (see "Gaps" below); today, consent capture is a single flag
   regardless of patient age, and the deploying organisation's ASHA-worker
@@ -76,16 +84,19 @@ captured at the point of intake:
 - **Security safeguards** (Section 8(5) of the Act): see `docs/SECURITY.md`
   for the full technical control set — encryption in transit, RLS,
   hybrid-JWT auth, rate limiting, PHI audit logging, security headers.
-- **Breach notification** (Section 8(6)): the Act requires notifying the
+- **Breach notification** (Act Section 8(6), Rules Rule 7): when the relevant
+  provisions commence, the Act requires notifying the
   Data Protection Board and affected data principals in the event of a
   personal data breach. VitalNet's PHI audit log
   (`app/core/audit.py`, `phi_audit_log` table) is the forensic record a
   fiduciary would use to scope a breach's affected records and timeline —
-  but **notification itself is an organisational/legal process, not
-  something this codebase automates or can automate** (the Act does not
-  fix a bright-line notification deadline the way, e.g., GDPR's 72 hours
-  does, but "without delay" is the operative standard — confirm current
-  guidance with counsel at the time of any real incident).
+  but **notification itself is not automated by this codebase**. Rule 7
+  specifies prompt initial intimation and further information within the
+  prescribed 72-hour period, subject to the Rule's terms. This detailed Rule
+  falls in the later commencement tranche as described in the Rules;
+  confirm its current legal status against the authenticated Gazette before
+  relying on this schedule. Incident procedures should be updated before it
+  applies.
   `docs/INCIDENT_RESPONSE.md` documents the operational runbook this
   triggers.
 - **Retention limitation:** `POST /api/admin/cases/purge-expired` implements
@@ -97,11 +108,11 @@ captured at the point of intake:
   automatically inside this codebase; `data_retention_days = 0` (the
   default) disables it.
 - **Data Protection Officer / significant data fiduciary obligations:**
-  whether VitalNet's operator is a "Significant Data Fiduciary" under the
-  Act (triggering DPO appointment, data protection impact assessments, and
-  audits) depends on processing volume/sensitivity thresholds the
-  government sets — an organisational determination outside this
-  codebase's scope.
+  the Government has notified categories of Significant Data Fiduciaries
+  (including specified large platforms) in the Rules. The operator must
+  assess whether it falls within a notified category or later designation;
+  this is not merely a future threshold-setting question. The SDF-specific
+  obligations take effect on the applicable commencement schedule.
 
 ## Cross-border data transfer
 

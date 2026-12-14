@@ -44,6 +44,12 @@ first. VitalNet's triage tiers, in descending urgency:
 - **URGENT** — needs clinical attention soon, not immediately life-threatening.
 - **ROUTINE** — can wait for normal-priority review.
 
+**SBAR (Situation, Background, Assessment, Recommendation)** — the
+structure used for a referral handoff. VitalNet's draft is derived from
+recorded facts and carries a formatter version. In `sbar.v2`, if only one
+blood-pressure value was recorded, its systolic or diastolic label remains
+visible. The receiving clinician reviews the draft alongside the case.
+
 **Chief complaint** — the primary symptom or reason a patient is seeking
 care, as reported by the patient/worker (e.g. "chest pain," "high fever").
 Distinct from the eventual diagnosis.

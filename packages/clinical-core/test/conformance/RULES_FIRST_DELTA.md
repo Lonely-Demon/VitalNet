@@ -1,6 +1,6 @@
 # Rules-first vs. production-Python triage delta report
 
-Generated from the same 2000 synthetic patients as REPORT.md.
+Generated from the same 2000 synthetic patients as report.md.
 Compares Python's `predict_triage` (production baseline) against clinical-core's `triage()` in `rules_first` mode
 (the Phase 4 target architecture, where clinical-core rules are 100% authoritative and the model is advisory).
 

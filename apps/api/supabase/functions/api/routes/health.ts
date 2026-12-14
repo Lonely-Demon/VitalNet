@@ -1,13 +1,4 @@
-// Ported from the /api/health handler in app/main.py. One behavioral
-// difference from the Python original, noted rather than silently
-// dropped: that version reports whether the server-side ML classifier is
-// "loaded" (a boot-time lifespan step). This edge function has no
-// boot-time model load — triage is either clinical-core's pure rules
-// engine (always available, nothing to load) or the advisory tree model
-// evaluated per-request from a static JSON bundle the frontend fetches
-// directly — so there is no equivalent "loaded/not loaded" state to
-// report here. The authenticated-diagnostics path reports that fact
-// plainly instead of a loaded flag.
+import { TRIAGE_MODE, TRIAGE_MODEL_VERSION } from "../_shared/model.ts";
 import { Hono } from "hono";
 import { getCurrentUser } from "../_shared/auth.ts";
 import { rateLimit } from "../_shared/rateLimit.ts";
@@ -46,7 +37,8 @@ health.get("/api/health", rateLimit(120, 60), async (c) => {
     ? {
       status: isHealthy ? "ok" : "degraded",
       database: dbStatus,
-      triage: "clinical-core rules_first",
+      triage: `clinical-core ${TRIAGE_MODE}`,
+      model_version: TRIAGE_MODEL_VERSION,
       version: VERSION,
     }
     : { status: isHealthy ? "ok" : "degraded", version: VERSION };

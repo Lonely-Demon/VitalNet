@@ -139,8 +139,6 @@ push.delete("/api/push/subscribe", rateLimit(10, 60), requireRole("doctor", "adm
 interface EscalationCandidate {
   id: string;
   facility_id: string | null;
-  chief_complaint: string | null;
-  risk_driver: string | null;
   created_at: string;
   last_escalated_at: string | null;
   triage_level: string;
@@ -161,7 +159,7 @@ push.post(
     let query = svc
       .from("case_records")
       .select(
-        "id, facility_id, chief_complaint, risk_driver, created_at, last_escalated_at, triage_level, overridden_triage",
+        "id, facility_id, created_at, last_escalated_at, triage_level, overridden_triage",
       )
       .or("triage_level.eq.EMERGENCY,overridden_triage.eq.EMERGENCY")
       .is("reviewed_at", null)
@@ -195,7 +193,7 @@ push.post(
       await pushEmergencyAlert(
         candidate.facility_id,
         "EMERGENCY case still unreviewed",
-        `${candidate.chief_complaint ?? ""} — ${candidate.risk_driver ?? ""}`.slice(0, 150),
+        "Open VitalNet to review this case.",
         candidate.id,
       );
 

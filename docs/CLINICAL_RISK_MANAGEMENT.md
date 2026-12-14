@@ -71,24 +71,24 @@ evidence. This is why VitalNet is currently positioned as pre-deployment.
 
 ## 3. Empirical basis
 
-Two independent, complementary pieces of evidence now exist — read both, not
-either in isolation.
+The software experiments below use synthetic data and compare outputs
+against software reference labels. Clinical outcomes require separate
+evidence.
 
-### 3a. clinical-core's own conformance suite (primary evidence, CI-enforced)
+### 3a. Clinical-core conformance
 
-`packages/clinical-core/test/conformance/hybrid.conformance.test.ts`
-(`report.md`) compares 10,000 synthetic patients labelled by Python's live
-`predict_triage()` against clinical-core's TypeScript `triage()`:
+The checked-in fixture replays 2,000 synthetic cases. Hybrid matches all
+2,000 stored labels. Rules-first changes 15 tiers, including nine
+EMERGENCY-to-URGENT changes. A separate historical 10,000-case study
+reported 88 changes, including 51 EMERGENCY-to-URGENT changes. Qualified
+review and authorization are pending. See the
+[cohort provenance](evaluation/CONFORMANCE_PROVENANCE.md) and
+[clinical review](CLINICAL_REVIEW.md).
 
-- **`hybrid` mode** (reproduces the deployed server's current semantics —
-  safety net → model-authoritative → NEWS2 floor): **100.000% agreement, 0
-  mismatches**. The TS port did not introduce any drift from the live system.
-- **`rules_first` mode** (the target end-state — rules engine authoritative,
-  model advisory-only) against that same set: **88/10,000 (0.88%) tier
-  changes**, 35 upgraded, **53 downgraded**, including **51 EMERGENCY→URGENT**.
-  This is the number `docs/CLINICAL_REVIEW.md` gates production cutover on —
-  a named clinician must review this specific delta and the rules tables it
-  comes from before `rules_first` reaches any user.
+The [missing-vital experiment](evaluation/MISSING_CONTEXT_EVIDENCE.md)
+tests a different hazard by withholding one recorded input from the frozen
+hybrid classifier. It supports testing whether first-contact information
+survives handoff. It does not adjudicate the correct clinical tier.
 
 ### 3b. Model-vs-rule disagreement ablation (secondary, complementary evidence)
 
@@ -105,9 +105,9 @@ out-of-sample synthetic patients:
 | Production (`predict_triage()` — safety net + NEWS2 floor + model, what's actually deployed) | 99.21% | 0.47% | **0.32% (191)** |
 
 Of the 4,485 raw-model under-triages, **4,294 (95.7%) are rescued** by the
-deterministic safety net + NEWS2 floor before they'd ever reach a user; 191
-survive into production, including **130 of 16,264 rule-EMERGENCY cases
-(0.80%)** shipping below EMERGENCY.
+deterministic safety net and NEWS2 floor. The synthetic production-path
+replay still classified 191 below the reference tier, including **130 of
+16,264 rule-EMERGENCY cases (0.80%)** below EMERGENCY.
 
 **A caveat found and verified while adapting this script for the Round 6
 migration, not assumed:** the raw-model under-triage rate above (7.47%) is

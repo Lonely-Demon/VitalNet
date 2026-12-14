@@ -7,7 +7,7 @@
     "npm:@supabase/supabase-js@^2.45.0": "2.110.2",
     "npm:jose@^5.9.0": "5.10.0",
     "npm:web-push@^3.6.7": "3.6.7",
-    "npm:zod@^4.3.6": "4.4.3"
+    "npm:zod@^4.6.6": "4.6.7"
   },
   "jsr": {
     "@hono/hono@4.12.28": {
@@ -162,8 +162,8 @@
       ],
       "bin": true
     },
-    "zod@4.4.3": {
-      "integrity": "sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ=="
+    "zod@4.6.7": {
+      "integrity": "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="
     }
   },
   "remote": {
@@ -208,7 +208,7 @@
       "npm:@supabase/supabase-js@^2.45.0",
       "npm:jose@^5.9.0",
       "npm:web-push@^3.6.7",
-      "npm:zod@^4.3.6"
+      "npm:zod@^4.6.6"
     ]
   }
 }

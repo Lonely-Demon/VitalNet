@@ -39,7 +39,9 @@ async def transcribe_audio(
     if base_content_type not in ALLOWED_CONTENT_TYPES:
         raise HTTPException(status_code=415, detail=f"Unsupported audio content type: {file.content_type}")
 
-    audio_bytes = await file.read()
+    # Read at most one byte past the cap. UploadFile.read() without a size
+    # limit materializes an arbitrarily large request before we can reject it.
+    audio_bytes = await file.read(MAX_AUDIO_BYTES + 1)
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Empty audio file")
     if len(audio_bytes) > MAX_AUDIO_BYTES:

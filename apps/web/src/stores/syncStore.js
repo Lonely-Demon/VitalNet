@@ -31,6 +31,7 @@ import {
   incrementAttempts,
 } from '@/lib/outbox'
 import { isServerReachable } from '@/lib/connectivity'
+import { cachePatientVisit } from '@/lib/patientHistoryCache'
 import { buildAuthHeaders } from '@/api/auth'
 import { apiBase } from '@/api/base'
 import { v4 as uuidv4 } from 'uuid'
@@ -54,7 +55,7 @@ export async function submitCase(formData) {
   const ownerId = session?.user?.id ?? null
 
   // True connectivity check — not just navigator.onLine.
-  const online = await isServerReachable()
+  const online = await isServerReachable('cases.submit')
 
   if (!online) {
     // Offline path: queue in the outbox with offline flag (no token stored)
@@ -66,30 +67,27 @@ export async function submitCase(formData) {
   }
 
   // Online path: attempt fetch, fall back to queueing on network error
+  if (!session) throw new Error('Not authenticated')
+  const headers = { ...buildAuthHeaders(session.access_token), 'X-Event-Id': clientId }
+  const url = `${apiBase('cases.submit')}/api/submit`
+  const body = JSON.stringify(payload)
+  let res
   try {
-    if (!session) throw new Error('Not authenticated')
-    const headers = { ...buildAuthHeaders(session.access_token), 'X-Event-Id': clientId }
-    const res = await fetch(`${apiBase('cases.submit')}/api/submit`, {
-      method: 'POST', headers, body: JSON.stringify(payload),
+    res = await fetch(url, {
+      method: 'POST', headers, body,
     })
-
-    if (!res.ok) {
-      // Server error (4xx/5xx) — surface to UI, don't queue
-      throw new Error(await res.text())
-    }
-
-    return res.json()
   } catch (err) {
-    // Network error (TypeError: Failed to fetch) → silently queue
-    if (err instanceof TypeError) {
-      const offlinePayload = { ...payload, created_offline: true }
-      await enqueue(clientId, 'case.submit', offlinePayload, ownerId)
-      window.dispatchEvent(new CustomEvent('vitalnet-server-unreachable'))
-      return { queued: true, client_id: clientId }
-    }
-    // Non-network error (4xx/5xx from above) → rethrow to UI
-    throw err
+    // Only a TypeError rejected by fetch itself represents a browser-level
+    // network failure. Runtime/serialization errors must remain visible.
+    if (!(err instanceof TypeError)) throw err
+    const offlinePayload = { ...payload, created_offline: true }
+    await enqueue(clientId, 'case.submit', offlinePayload, ownerId)
+    window.dispatchEvent(new CustomEvent('vitalnet-server-unreachable'))
+    return { queued: true, client_id: clientId }
   }
+
+  if (!res.ok) throw new Error(await res.text())
+  return res.json()
 }
 
 // Rate-safety: 3.5s between items = max ~17 items/min, safely under the 20/min per-user limit.
@@ -136,6 +134,8 @@ async function drainCaseSubmit(item, token) {
   })
 
   if (res.ok) {
+    const response = await res.json().catch(() => ({}))
+    await cachePatientVisit({ ...item.payload, ...response, client_id: item.event_id, triage_source: 'server' }, item.owner_id).catch(() => {})
     await dequeue(item.event_id)
     return 'synced'
   }

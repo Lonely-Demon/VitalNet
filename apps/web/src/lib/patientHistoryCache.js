@@ -116,7 +116,9 @@ export async function cachePatientVisits(visitsList, ownerId = null) {
         client_id: visitData.client_id || null,
         created_at: visitData.created_at || visitData.client_submitted_at || new Date().toISOString(),
         chief_complaint: visitData.chief_complaint || visitData.chiefComplaint || 'Consultation',
-        triage_level: visitData.triage_level || visitData.triageLevel || 'ROUTINE',
+        // Missing acuity is unknown. Never manufacture ROUTINE from absent data.
+        triage_level: visitData.triage_level || visitData.triageLevel || null,
+        triage_source: visitData.triage_source || (visitData.triage_level || visitData.triageLevel ? 'server' : 'pending'),
         vitals: {
           bp_systolic: visitData.bp_systolic != null ? Number(visitData.bp_systolic) : null,
           bp_diastolic: visitData.bp_diastolic != null ? Number(visitData.bp_diastolic) : null,
@@ -217,13 +219,21 @@ export async function getOfflinePatientHistory(patientKeyInput, ownerId = null, 
   const deteriorationVisitCount = urgentVisitsIn7Days.length
   const offlineDeteriorationAlert = deteriorationVisitCount >= 1
 
+  const displayVisits = validVisits.map((visit) => ({
+    ...visit,
+    // Legacy cache rows defaulted missing acuity to ROUTINE. Treat that value
+    // as unknown unless it was explicitly sourced from a classifier/server.
+    triage_level: !visit.triage_source && visit.triage_level === 'ROUTINE' ? null : visit.triage_level,
+    triage_source: visit.triage_source || 'legacy_unknown',
+  }))
+
   return {
     found: true,
     patient_key: patientKey,
     patient_name: record.patient_name,
     patient_sex: record.patient_sex,
     patient_age: record.patient_age,
-    cases: validVisits,
+    cases: displayVisits,
     offlineDeteriorationAlert,
     deteriorationVisitCount,
   }

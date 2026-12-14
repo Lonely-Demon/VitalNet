@@ -2,12 +2,11 @@
 
 > **Status: public-data evaluation cycle completed; clinical validation not achieved.** VitalNet has now been evaluated on authorized real public datasets under strict local-only controls. This document records what those evaluations establish and what remains hard-gated on a qualified clinical collaborator, prospective site, ethics approval, and appropriate reference standards. The consolidated findings are in `docs/evaluation/PUBLIC_DATA_EVALUATION_CLOSURE.md`.
 >
-> **Updated for the Round 6 rebuild** (`docs/DECISIONS.md` §33): the triage
-> logic moved to `packages/clinical-core` (TypeScript), with a `rules_first`
-> architecture and `docs/CLINICAL_REVIEW.md` as the clinician-sign-off gate.
-> None of this is in production yet — `backend/app/ml/` remains what patients
-> actually experience. This plan's substance is unchanged by the language
-> migration; only file paths and a couple of statuses are updated below.
+> The browser and Edge share the TypeScript clinical package. FastAPI's
+> hybrid classifier still handles routed submissions. The Edge rules-first
+> path requires the [clinical review and sign-off](CLINICAL_REVIEW.md).
+> The [evidence review](EVIDENCE_REVIEW.md) proposes a separate synthetic
+> comparison for the referral handoff workflow.
 
 Companion to `backend/app/ml/MODEL_CARD.md`, `docs/CLINICAL_GOVERNANCE.md`,
 `docs/CLINICAL_RISK_MANAGEMENT.md`, `docs/DATA_ACQUISITION_AND_EXTERNAL_VALIDATION.md`,
@@ -17,7 +16,7 @@ Companion to `backend/app/ml/MODEL_CARD.md`, `docs/CLINICAL_GOVERNANCE.md`,
 
 | Unlock | What it enables | Status |
 |---|---|---|
-| **A clinical collaborator** (community/EM physician, ASHA medical officer, or an NGO like Khushi Baby) | Sign-off on the triage *logic*; adjudicated reference labels; human-factors review | **Not yet — pursue first (more attainable, unblocks more).** `docs/CLINICAL_REVIEW.md` now exists as the concrete artifact to hand them: a reviewable ruleset with a named, quantified delta (51 EMERGENCY→URGENT cases) to sign off on, not an abstract ask. |
+| **A clinical collaborator** (community/EM physician, ASHA medical officer, or an NGO like Khushi Baby) | Sign-off on the triage *logic*; adjudicated reference labels; human-factors review | **Not yet.** `docs/CLINICAL_REVIEW.md` describes the gate; the current 2,000-case synthetic delta has 9 EMERGENCY→URGENT changes, and the [cohort replay](evaluation/CONFORMANCE_PROVENANCE.md) verifies the checked-in fixture. Qualified review is pending. |
 | **Real de-identified data** (a PHC, an NGO cohort, or VitalNet's own outcome-feedback loop) | Real discrimination/calibration, subgroup fairness, external validation | **Not yet.** Language-agnostic — the TS migration does not change this. |
 
 No engineering on synthetic data substitutes for either. The plan is therefore
@@ -73,10 +72,11 @@ These advance the safety case and the deployment goal without new resources.
   `packages/clinical-core/src/triage.ts`, in a **purer form** than the
   original design's `max(T_rule, T_model)` proposal — `rules_first` makes
   `T_final = T_rule` unconditionally (the model never influences the tier in
-  either direction, only feeds `modelAgreed` → `needs_review`). **Not live**:
-  every `apps/web`/`apps/api` endpoint remains `'legacy'`
-  (model-primary), gated on `docs/CLINICAL_REVIEW.md`'s clinician sign-off of
-  the 51-case delta.
+  either direction, only feeds `modelAgreed` → `needs_review`). The web app sends case submissions to FastAPI in hybrid mode. Edge has
+  three optionally routed reads and no authorized triage cutover.
+  See [clinical review](CLINICAL_REVIEW.md) for the sign-off gate and
+  [conformance provenance](evaluation/CONFORMANCE_PROVENANCE.md) for the
+  distinction between the 2,000- and 10,000-case results.
 - **A8 — External validation on real public data (completed cycle).** The authorized cycle covered Iran ED inspection, NHAMCS 2022 partial-input proxy scoring, the synthetic ASHA input-contract study, and Korean KTAS 2019 Gate 3A scoring. The consolidated report is `docs/evaluation/PUBLIC_DATA_EVALUATION_CLOSURE.md`. The results show serious emergency under-triage signals: NHAMCS emergency sensitivity 14.4%, KTAS primary emergency sensitivity 25.2%, and KTAS vital-only emergency sensitivity 17.9%. MIMIC-IV-ED remains deferred because credentialing was not completed; no full MIMIC score exists. No result constitutes clinical validation or supports deployment.
 
 - **A9 — Safety-remediation design gate.** Before any candidate model or input-contract implementation, define the missing-context policy, required ASHA/PHC fields, insufficient-information behavior, human escalation path, pre-registered safety metrics, subgroup strata, and clinical acceptance-criteria owner. This gate is design-only until a qualified clinical/domain reviewer participates. Any candidate must first be compared with the frozen baseline on synthetic fixtures; any real-data rerun requires fresh dataset-specific authorization.

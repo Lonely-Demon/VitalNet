@@ -9,6 +9,17 @@ already solved and moved past.
 Add a new entry here whenever you make a non-obvious architectural choice,
 especially one you expect someone to question or "simplify" later.
 
+
+## Reading earlier decisions
+
+This log preserves decisions from earlier releases. See the
+[codebase map](../CODEBASE_MAP.md) for current entry points and the
+[repository status](REPOSITORY_STATUS.md) for rollout evidence. Later entries
+record changes to provider access, database contracts and verification. The
+three configurable Edge read routes are described under
+[Tranche A](#35-strangler-fig-tranche-a-edge-cutover--offline-clinical-calculators-roadmap-43).
+The older §33 describes the state before those route selections.
+
 ---
 
 ### 1. Hybrid JWT verification (local + network fallback), not pure network verification
@@ -2221,6 +2232,11 @@ Both proposals were formally rejected based on safety, multi-tenant security, an
 **Consequences**: Eliminates race conditions across multiple open browser tabs. Prevents data loss from accidental dead-lettering during temporary backend rate limiting. Minimizes database connection and replication load on Supabase Realtime.
 
 
+**Implementation note (December 2026)**. The current drain parses integer
+`Retry-After` seconds with a five-second default and a one-to-sixty-second
+clamp. HTTP 429 pauses the current drain and leaves the event queued. The
+earlier date-header and exponential-delay descriptions were design proposals.
+
 ### 55. Server & Database Scale Hardening: Edge Profile LRU Cache, Push Fanout, Streaming Analytics, and Composite Indexes (Phase 54)
 
 **Context**: Under simulated high-concurrency loads (thousands of concurrent field visits and large syndromic surveillance queries), profiling revealed scaling bottlenecks across Edge Function memory, push notification dispatch, analytics CSV exports, and database query planning.
@@ -2253,3 +2269,59 @@ Both proposals were formally rejected based on safety, multi-tenant security, an
 
 **Consequences**: Reduces p99 query latency on clinical queues, eliminates Edge isolate memory bloat, enables streaming downloads of large epidemiological datasets without memory pressure, and speeds up doctor review queues via partial indexing.
 
+**Implementation note (December 2026)**. The migration creates active-case
+indexes by submitter and facility, and queue indexes for referrals and
+protocol questions. Its names and predicates are in
+[phase 54 SQL](../backend/supabase/migrations/phase54_performance_indexing_and_scale_hardening.sql).
+The active outbreak route calls `fn_outbreak_signal_counts`. Phase 54
+also defines `fn_ears_daily_counts`. The outcomes above describe design
+intent. Production-scale latency measurements remain pending.
+
+### 56. Make referral reliability a database contract
+
+Full-capacity acknowledgement belongs to the destination status the sender
+actually saw. A stale status returns HTTP 409 so the sender can refresh.
+Both APIs create a deterministic SBAR draft from recorded facts. Formatter
+`sbar.v2` preserves a lone systolic or diastolic measurement under its own
+label, and stored older drafts remain readable.
+
+Phase 55 adds a partial unique index for active referrals and schedules the
+originating case's 48-hour follow-up inside the referral status transaction.
+That retires direct scheduling through the older RPC and avoids losing a
+follow-up between the status write and a subsequent request. Another completed
+referral for the same case can start a fresh follow-up. The index can reject deployment against older duplicate data,
+so review the aggregate conflict count before migration.
+
+Phase 56 adds an anonymous, metadata-only readiness function for FastAPI
+startup. The separate SQL preflight verifies additional schema prerequisites.
+The disposable replay confirmed the repair sequence for ten catalog gaps
+observed in preproduction. See [preproduction evidence](PREPRODUCTION_EVIDENCE.md)
+for the earlier migrations and the rollout hold.
+
+### 57. Isolate optional external text processing
+
+The earlier four-model chain describes the historical provider setup. Both
+servers now require an explicit synthetic-development opt-in for Gemini.
+Set `EXTERNAL_PATIENT_TEXT_ENABLED=false` to use local clinical
+briefings and patient summaries. The setting defaults to enabled when omitted
+for existing installations. Voice and protocol Q&A have independent code paths.
+See [processor evidence](PROCESSOR_EVIDENCE.md).
+
+### 58. Verify the current build without changing the clinical baseline
+
+FastAPI uses PyJWT with local HS256 verification, a Supabase Auth fallback
+for request authentication and cached project JWKS for asymmetric rate-limit
+identity. Caller-scoped Supabase clients reuse only their HTTP transport.
+The phases 53–54 boundaries for clinical and supervisor roles still apply.
+
+The browser uses per-owner device keys for encrypted drafts and outbox
+payloads. Submission reachability probes check the backend that receives the
+write. When queued intake sync returns server triage, the cache reconciles
+the earlier provisional visit by its client ID. These changes keep retries
+and offline-to-online transitions consistent without changing triage rules.
+
+The current committed conformance fixture contains 2,000 synthetic rows.
+The earlier 10,000-row results in §33 came from a separate cohort. See the
+[conformance provenance](evaluation/CONFORMANCE_PROVENANCE.md) and
+[missing-vitals experiment](evaluation/MISSING_CONTEXT_EVIDENCE.md) for the
+current replay and its research limits.

@@ -10,6 +10,40 @@ For the ML model's own detailed version history, see
 > at the time. For the current repository layout and status, use
 > `CODEBASE_MAP.md` and `docs/REPOSITORY_STATUS.md`.
 
+## [Unreleased] — Referral reliability and evidence
+
+### Local candidate based on dev
+
+- Referrals carry a versioned SBAR draft derived from recorded facts. The
+  `sbar.v2` formatter preserves a recorded systolic or diastolic pressure
+  when the other measurement is absent. Both backends check capacity and
+  require explicit confirmation of a full facility.
+- Phase 55 prevents multiple active transfers for the same case and schedules
+  one 48-hour follow-up on the originating case when a transfer completes.
+  Phase 56 exposes the workflow contract checked by FastAPI at startup.
+- Browser changes cover stale capacity, route-aware connectivity, owner-scoped
+  drafts and history reconciliation, and synthetic offline delivery measurement.
+- FastAPI uses PyJWT. The Python and Deno dependency audits, PostgreSQL replay,
+  and local application suites were rerun. Hosted acceptance is pending.
+- Both APIs support local briefing and summary output with
+  `EXTERNAL_PATIENT_TEXT_ENABLED=false`. Gemini is limited to opted-in
+  synthetic development. See the [processor review](docs/PROCESSOR_EVIDENCE.md).
+- Added the [handoff evidence review](docs/EVIDENCE_REVIEW.md), conformance
+  provenance, synthetic missing-vital results, and governance and release gates.
+  See the [preproduction findings](docs/PREPRODUCTION_EVIDENCE.md) for rollout status.
+
+### Merged development baseline through PR #178
+
+- Phases 50–52 hardened care continuity, data scrubbing, clinical column
+  protections and database grants. The PWA gained owner-scoped encrypted
+  storage and offline queue recovery. The synthetic evaluation harness
+  freezes reference labels before dropping input fields (PR #116).
+- Phase 53 tightened scheduler and SMS authentication, facility scoping,
+  supervisor access, and database policies.
+- Phase 54 added scale controls across analytics, push, Edge profile lookup,
+  database indexes, Realtime subscriptions and the offline outbox. See
+  [decisions 47–55](docs/DECISIONS.md) for the design history.
+
 ## [Unreleased] — Repository hygiene and dev/test closeout
 
 ### Changed

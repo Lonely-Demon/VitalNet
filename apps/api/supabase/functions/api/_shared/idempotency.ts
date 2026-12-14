@@ -52,6 +52,8 @@ export function idempotent(eventType: string) {
       .from("client_events")
       .select("response")
       .eq("event_id", eventId)
+      .eq("submitted_by", user.sub!)
+      .eq("event_type", eventType)
       .maybeSingle();
     if (lookupError) {
       // Fail open — an infra hiccup on the dedup lookup should not block a

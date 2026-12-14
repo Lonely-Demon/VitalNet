@@ -11,8 +11,10 @@ Verifies that the CORSMiddleware configuration:
 Run: cd backend && pytest tests/test_cors_preflight.py -v
 """
 
+import asyncio
+
+import httpx
 import pytest
-from fastapi.testclient import TestClient
 from starlette.middleware.cors import CORSMiddleware
 
 import app.core.database as db_module
@@ -42,8 +44,18 @@ def client_with_preprod_origin(monkeypatch):
     # Reset middleware_stack so FastAPI rebuilds with updated origins
     app.middleware_stack = None
 
-    with TestClient(app) as client:
-        yield client
+    async def send_options(path, headers):
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+            ) as client:
+                return await client.options(path, headers=headers)
+
+    class AsyncTestClient:
+        def options(self, path, headers):
+            return asyncio.run(send_options(path, headers))
+
+    yield AsyncTestClient()
 
     # Cleanup: restore middleware stack reset
     app.middleware_stack = None
