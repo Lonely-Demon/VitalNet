@@ -290,3 +290,14 @@ def test_full_capacity_requires_an_actual_boolean(coerced):
             receiving_facility_id=FACILITY_TARGET_ID, reason="Synthetic", urgency="URGENT",
             capacity_status_seen="full", confirm_full_capacity=coerced,
         )
+
+
+@pytest.mark.asyncio
+async def test_list_referrals_without_facility_returns_uniform_pagination_shape(monkeypatch):
+    monkeypatch.setattr(referral_routes, "get_supabase_for_user", lambda _: MagicMock())
+    page = await referral_routes.list_referrals(
+        request=make_dummy_request(path="/api/referrals"),
+        authorization="Bearer a.b.c",
+        user={"resolved_role": "doctor", "resolved_facility_id": None},
+    )
+    assert page == {"referrals": [], "hasMore": False, "nextCursor": None}

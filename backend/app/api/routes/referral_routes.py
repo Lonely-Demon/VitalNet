@@ -367,7 +367,7 @@ async def list_referrals(
     facility_id = _resolved_facility(user)
 
     if role != "admin" and not facility_id:
-        return {"referrals": []}
+        return {"referrals": [], "hasMore": False, "nextCursor": None}
 
     if limit < 1 or limit > 100:
         raise HTTPException(status_code=422, detail="limit must be between 1 and 100")

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { requireRole } from "../_shared/auth.ts";
 import { rateLimit } from "../_shared/rateLimit.ts";
 import { getSupabaseAdmin, HttpError } from "../_shared/database.ts";
+import { parseUuid } from "../_shared/cases.ts";
 import { AuditEventType, getClientIp, logPhiAccess } from "../_shared/audit.ts";
 import type { AppEnv } from "../_shared/types.ts";
 
@@ -310,7 +311,7 @@ function changeAccount(action: AccountAction) {
   return async (c: Context<AppEnv>) => {
     const user = c.get("user");
     const managingAdmins = user.resolvedRole === "supervisor";
-    const userId = c.req.param("user_id")!;
+    const userId = parseUuid(c.req.param("user_id")!, "user_id");
     if (userId === user.sub) throw new HttpError(403, "Self-management is prohibited.");
     const svc = getSupabaseAdmin();
     const { data: target, error } = await svc.from("profiles").select("id,role,facility_id,is_active,full_name,asha_id")
@@ -456,7 +457,7 @@ admin.patch(
   requireRole("supervisor"),
   async (c) => {
     const user = c.get("user");
-    const facilityId = c.req.param("facility_id")!;
+    const facilityId = parseUuid(c.req.param("facility_id")!, "facility_id");
     const svc = getSupabaseAdmin();
 
     const { data: current, error: fetchError } = await svc

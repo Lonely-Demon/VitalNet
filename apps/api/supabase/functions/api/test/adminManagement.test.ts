@@ -132,6 +132,9 @@ Deno.test("management enforces PHC staff scope, supervisor target role and facil
     assertEquals((await request("PATCH", toggle)).status, 200);
     assertEquals((await request("POST", admins + "/" + target + "/deactivate")).status, 200);
     assertEquals(writes, [{ is_active: false }, { is_active: false }]);
+    assertEquals((await request("PATCH", "supervisor/management/facilities/not-a-uuid/toggle")).status, 400);
+    role = "admin";
+    assertEquals((await request("PATCH", users + "/not-a-uuid", { full_name: "Rejected" })).status, 400);
   } finally {
     globalThis.fetch = originalFetch;
   }
