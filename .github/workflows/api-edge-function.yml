@@ -37,6 +37,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    outputs:
+      package_sha: ${{ steps.package.outputs.sha }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -78,11 +80,21 @@ jobs:
         run: deno test --frozen --allow-net --allow-env
 
       - name: Verify clinical model and packaged Edge entrypoint
+        id: package
         run: |
           python3 tools/training/validate_tree_bundle.py
           python3 apps/api/package_edge.py "$RUNNER_TEMP/edge-release"
           cd "$RUNNER_TEMP/edge-release/supabase/functions/api"
           deno check --frozen index.ts
+          # Type checking alone cannot catch failures initializing the model or router.
+          deno eval --frozen '
+            import app from "./app.ts";
+            const response = await app.request("/api/submit", { method: "OPTIONS" });
+            if (response.status !== 204) throw new Error("Packaged router failed preflight");
+          '
+          cd "$RUNNER_TEMP/edge-release"
+          digest=$(find supabase -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
+          echo "sha=${digest%% *}" >> "$GITHUB_OUTPUT"
 
       - name: Check manual deployment target
         if: github.event_name == 'workflow_dispatch'
@@ -130,10 +142,15 @@ jobs:
           deno-version: v2.x
 
       - name: Validate isolated deployment package
+        env:
+          TESTED_SHA: ${{ needs.test.outputs.package_sha }}
         run: |
           python3 apps/api/package_edge.py "$RUNNER_TEMP/edge-release"
           cd "$RUNNER_TEMP/edge-release/supabase/functions/api"
           deno check --frozen index.ts
+          cd "$RUNNER_TEMP/edge-release"
+          digest=$(find supabase -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
+          test "${digest%% *}" = "$TESTED_SHA" || { echo "::error::Package differs from tested files."; exit 1; }
 
       - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
         with:
@@ -145,8 +162,7 @@ jobs:
           STAGING_REF: ${{ vars.EDGE_STAGING_PROJECT_REF }}
           PRODUCTION_REF: ${{ vars.EDGE_PRODUCTION_PROJECT_REF }}
           APPROVED_SHA: ${{ vars.EDGE_APPROVED_PRODUCTION_SHA }}
-          STAGING_TOKEN: ${{ secrets.EDGE_STAGING_ACCESS_TOKEN }}
-          PRODUCTION_TOKEN: ${{ secrets.EDGE_PRODUCTION_ACCESS_TOKEN }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets[inputs.target == 'production' && 'EDGE_PRODUCTION_ACCESS_TOKEN' || 'EDGE_STAGING_ACCESS_TOKEN'] }}
         run: |
           set -eu
           if [[ ! "$STAGING_REF" =~ ^[a-z0-9]{20}$ || ! "$PRODUCTION_REF" =~ ^[a-z0-9]{20}$ || "$STAGING_REF" == "$PRODUCTION_REF" ]]; then
@@ -156,10 +172,9 @@ jobs:
           if [[ "$TARGET" == production ]]; then
             test "$APPROVED_SHA" = "$GITHUB_SHA" || { echo "::error::Production approval missing for this revision."; exit 1; }
             project="$PRODUCTION_REF"
-            export SUPABASE_ACCESS_TOKEN="${PRODUCTION_TOKEN:?Missing production deployment token}"
           else
             project="$STAGING_REF"
-            export SUPABASE_ACCESS_TOKEN="${STAGING_TOKEN:?Missing staging deployment token}"
           fi
           cd "$RUNNER_TEMP/edge-release"
+          test -n "$SUPABASE_ACCESS_TOKEN" || { echo "::error::Missing deployment token."; exit 1; }
           supabase functions deploy api --project-ref "$project" --use-api
