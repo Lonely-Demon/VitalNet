@@ -75,7 +75,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
 -- authenticated and anon by default; mirror that so migration replay verifies
 -- explicit revocations.
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
-  GRANT EXECUTE ON FUNCTIONS TO authenticated, anon;
+  GRANT EXECUTE ON FUNCTIONS TO postgres, authenticated, anon, service_role;
 
 -- get_user_role(uuid)/get_user_facility(uuid) are called by
 -- profiles_select_policy_hardened, which schema_snapshot.sql creates —

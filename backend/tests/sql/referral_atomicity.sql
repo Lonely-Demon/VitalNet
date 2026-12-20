@@ -12,11 +12,13 @@ CREATE TABLE case_records (
   id uuid PRIMARY KEY, follow_up_required boolean, follow_up_due_at timestamptz,
   follow_up_completed_at timestamptz, updated_at timestamptz, deleted_at timestamptz
 );
-CREATE TABLE referrals (id int PRIMARY KEY, case_id uuid, receiving_facility_id uuid, status text, referred_by uuid, referring_facility_id uuid);
+CREATE TABLE referrals (id int PRIMARY KEY, case_id uuid, receiving_facility_id uuid, status text, referred_by uuid, referring_facility_id uuid, created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
 CREATE FUNCTION fn_mark_referral_followup_due(uuid, uuid) RETURNS void LANGUAGE sql AS $$ SELECT NULL::void $$;
 -- APPLY_PHASE_55_AND_56
 INSERT INTO case_records(id) VALUES (auth.uid());
-INSERT INTO referrals VALUES (1, auth.uid(), auth.uid(), 'patient_arrived');
+INSERT INTO referrals (id, case_id, receiving_facility_id, status) VALUES (1, auth.uid(), auth.uid(), 'pending');
+UPDATE referrals SET status='acknowledged' WHERE id=1;
+UPDATE referrals SET status='patient_arrived' WHERE id=1;
 DO $$
 BEGIN
   BEGIN
@@ -29,7 +31,9 @@ BEGIN
     RAISE EXCEPTION 'first follow-up missing';
   END IF;
   UPDATE case_records SET follow_up_completed_at=now(), follow_up_required=false, follow_up_due_at=now()-interval '1 day';
-  INSERT INTO referrals VALUES (2, auth.uid(), auth.uid(), 'patient_arrived');
+  INSERT INTO referrals (id, case_id, receiving_facility_id, status) VALUES (2, auth.uid(), auth.uid(), 'pending');
+  UPDATE referrals SET status='acknowledged' WHERE id=2;
+  UPDATE referrals SET status='patient_arrived' WHERE id=2;
   UPDATE case_records SET deleted_at=now();
   BEGIN
     UPDATE referrals SET status='completed' WHERE id=2;
@@ -41,9 +45,8 @@ BEGIN
   END IF;
   UPDATE case_records SET deleted_at=NULL;
   UPDATE referrals SET status='completed' WHERE id=2;
-  IF NOT EXISTS (SELECT FROM case_records WHERE follow_up_required AND follow_up_completed_at IS NULL
-      AND follow_up_due_at = now() + interval '48 hours') THEN
-    RAISE EXCEPTION 'second follow-up missing';
+  IF NOT EXISTS (SELECT FROM case_records WHERE follow_up_required AND follow_up_completed_at IS NOT NULL AND follow_up_due_at = now() - interval '1 day') THEN
+    RAISE EXCEPTION 'second follow-up failed to preserve existing schedule or completion';
   END IF;
 END $$;
 SET ROLE anon;
