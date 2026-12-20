@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.core.auth import require_role
 from app.core.audit import AuditEventType, get_client_ip, log_phi_access
@@ -46,6 +46,16 @@ class CreateReferralRequest(BaseModel):
     urgency: Literal["ROUTINE", "URGENT", "EMERGENCY"]
     capacity_status_seen: Literal["available", "limited", "full"] | None = None
     confirm_full_capacity: bool = Field(default=False, strict=True)
+
+    @field_validator("reason")
+    @classmethod
+    def validate_reason(cls, v: str) -> str:
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("Referral reason cannot be blank")
+        if len(stripped) > 1000:
+            raise ValueError("Referral reason must be 1000 characters or fewer")
+        return stripped
 
 
 class UpdateReferralStatusRequest(BaseModel):

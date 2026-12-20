@@ -17,7 +17,9 @@ let anonClient: SupabaseClient | null = null;
 export function getSupabaseAnon(): SupabaseClient {
   if (!anonClient) {
     const config = getConfig();
-    anonClient = createClient(config.supabaseUrl, config.supabaseAnonKey);
+    anonClient = createClient(config.supabaseUrl, config.supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
   }
   return anonClient;
 }

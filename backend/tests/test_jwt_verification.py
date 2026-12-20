@@ -33,6 +33,14 @@ def test_local_hs256_verification_checks_signature_audience_and_expiry(monkeypat
     assert auth._decode_local(expired) is None
     assert auth._decode_local(valid + "x") is None
 
+    without_exp = jwt.encode(
+        {"sub": "user-1", "aud": "authenticated"},
+        secret,
+        algorithm="HS256",
+    )
+    assert auth._decode_local(without_exp) is None
+    assert auth.verify_sub_for_rate_limit(without_exp) is None
+
 
 def test_rate_limit_subject_requires_valid_jwks_signature(monkeypatch):
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)

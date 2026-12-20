@@ -1,8 +1,10 @@
 import { assertEquals } from "@std/assert";
 import app from "../app.ts";
 import { stripFunctionPrefix } from "../_shared/functionPrefix.ts";
+import { _resetReadinessForTest } from "../_shared/readiness.ts";
 
 Deno.test("gateway preflight and anonymous health exercise the Edge contract", async () => {
+  _resetReadinessForTest();
   Deno.env.set("SUPABASE_URL", "https://example.supabase.co");
   Deno.env.set("SUPABASE_ANON_KEY", "synthetic");
   Deno.env.set("ENVIRONMENT", "staging");
@@ -47,6 +49,7 @@ Deno.test("gateway preflight and anonymous health exercise the Edge contract", a
     assertEquals(checks, 0);
     const health = () => app.fetch(stripFunctionPrefix(new Request("https://example.supabase.co/api/api/health")));
     assertEquals((await health()).status, 503);
+    _resetReadinessForTest();
     ready = true;
     assertEquals((await health()).status, 200);
     assertEquals((await health()).status, 200);
@@ -54,6 +57,7 @@ Deno.test("gateway preflight and anonymous health exercise the Edge contract", a
     const protectedResponse = await app.fetch(stripFunctionPrefix(new Request(submit, { method: "POST" })));
     assertEquals(protectedResponse.status, 401);
   } finally {
+    _resetReadinessForTest();
     globalThis.fetch = original;
     for (const name of ["SUPABASE_URL", "SUPABASE_ANON_KEY", "ENVIRONMENT", "FRONTEND_URL"]) Deno.env.delete(name);
   }

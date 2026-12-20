@@ -310,7 +310,7 @@ const EXPORT_COLUMNS = [
 analytics.get(
   "/api/analytics/export",
   rateLimit(10, 60),
-  requireRole("doctor", "admin", "supervisor", "super_admin"),
+  requireRole("doctor", "admin", "super_admin"),
   async (c) => {
     const user = c.get("user");
     const dateFrom = c.req.query("date_from");

@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 
 APP = Path(__file__).resolve().parent
@@ -39,16 +40,30 @@ def package(destination: Path) -> None:
 
     # Keep the CLI upload inside the function directory, including any
     # Deno type directives that would otherwise point outside its project.
-    for path in [*SOURCE.glob("*.ts"), *SOURCE.glob("routes/**/*.ts"), *SOURCE.glob("_shared/**/*.ts")]:
+    deno_types_re = re.compile(r'(//\s*@deno-types=")([^"]*)(")')
+    candidates = [
+        *SOURCE.glob("*.ts"),
+        *SOURCE.glob("routes/**/*.ts"),
+        *(p for p in SOURCE.glob("_shared/**/*") if p.is_file()),
+    ]
+    for path in candidates:
         if path.name.endswith(".test.ts"):
             continue
         relative = path.relative_to(SOURCE)
-        content = path.read_text(encoding="utf-8")
+        if relative.parts[:2] == ("_shared", "models"):
+            continue
         output = function / relative
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if path.suffix != ".ts":
+            shutil.copyfile(path, output)
+            continue
+        content = path.read_text(encoding="utf-8")
         old_types = os.path.relpath(original_types, path.parent).replace("\\", "/")
         new_types = os.path.relpath(core / "index.d.ts", output.parent).replace("\\", "/")
-        content = content.replace(old_types, new_types)
-        output.parent.mkdir(parents=True, exist_ok=True)
+        content = deno_types_re.sub(
+            lambda m: f"{m.group(1)}{m.group(2).replace(old_types, new_types)}{m.group(3)}",
+            content,
+        )
         output.write_text(content, encoding="utf-8")
 
 

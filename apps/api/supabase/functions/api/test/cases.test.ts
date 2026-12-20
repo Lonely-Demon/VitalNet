@@ -542,10 +542,14 @@ async function submitWithMockDb(
     workerId = "00000000-0000-0000-0000-000000000011",
     facilityId = "00000000-0000-0000-0000-0000000000a1",
     existingRow,
+    patientName = "Synthetic Patient",
+    checkCaseVisibility = false,
   }: {
     workerId?: string;
     facilityId?: string;
     existingRow: Record<string, unknown> | null;
+    patientName?: string;
+    checkCaseVisibility?: boolean;
   },
 ) {
   const secret = "synthetic-signing-key-of-at-least-32-bytes";
@@ -553,7 +557,8 @@ async function submitWithMockDb(
   const token = await new SignJWT({ sub: workerId }).setAudience("authenticated")
     .setExpirationTime("1h").setProtectedHeader({ alg: "HS256" }).sign(new TextEncoder().encode(secret));
   const original = globalThis.fetch;
-  let adminPatchBody: Record<string, unknown> | null = null;
+  let rpcPayload: Record<string, unknown> | null = null;
+  const auditEvents: Array<Record<string, unknown>> = [];
   const row = existingRow ? { ...existingRow } : null;
 
   globalThis.fetch = async (input, init) => {
@@ -564,7 +569,51 @@ async function submitWithMockDb(
     if (url.pathname.endsWith("/profiles")) {
       return Response.json([{ role: "asha_worker", facility_id: facilityId, is_active: true }]);
     }
-    if (url.pathname.endsWith("/phi_audit_log")) return Response.json([]);
+    if (url.pathname.endsWith("/phi_audit_log")) {
+      if (req.method === "POST") {
+        auditEvents.push(await req.json() as Record<string, unknown>);
+      }
+      return Response.json([]);
+    }
+    if (url.pathname.endsWith("/rpc/fn_promote_webhook_sms_stub") && req.method === "POST") {
+      if (isAdmin) throw new Error("Promotion RPC must use caller-scoped DB client, not service role");
+      const rpcArgs = await req.json() as { p_client_id: string; p_payload: Record<string, unknown> };
+      rpcPayload = rpcArgs.p_payload;
+      if (!row || row.client_id !== rpcArgs.p_client_id) {
+        return Response.json({ status: "not_found" });
+      }
+      if (row.deleted_at !== null) {
+        return Response.json({ status: "deleted" });
+      }
+      if (row.facility_id !== facilityId || (row.submitted_by !== null && row.submitted_by !== workerId)) {
+        return Response.json({ status: "forbidden" });
+      }
+      if (row.is_sms_stub === false) {
+        if (
+          row.patient_name !== undefined &&
+          (
+            row.patient_name !== rpcArgs.p_payload.patient_name ||
+            row.patient_age !== rpcArgs.p_payload.patient_age ||
+            row.patient_sex !== rpcArgs.p_payload.patient_sex ||
+            row.chief_complaint !== rpcArgs.p_payload.chief_complaint
+          )
+        ) {
+          return Response.json({ status: "conflict" });
+        }
+        return Response.json({ status: "already_promoted", row });
+      }
+      const preserved = row.reviewed_at !== null || row.overridden_triage !== null;
+      const preservedTriage = row.triage_level;
+      const preservedNeedsReview = row.needs_review;
+      Object.assign(row, rpcArgs.p_payload);
+      if (preserved) {
+        row.triage_level = preservedTriage;
+        row.needs_review = preservedNeedsReview;
+      }
+      row.submitted_by = workerId;
+      row.is_sms_stub = false;
+      return Response.json({ status: "promoted", row });
+    }
     if (url.pathname.endsWith("/case_records")) {
       if (req.method === "GET") {
         if (!row) return Response.json([]);
@@ -581,15 +630,6 @@ async function submitWithMockDb(
         if (row) return Response.json([], { status: 201 });
         return Response.json([await req.json()], { status: 201 });
       }
-      if (req.method === "PATCH") {
-        if (!row || !isAdmin) return Response.json([]);
-        const stubFilter = url.searchParams.get("is_sms_stub");
-        if (stubFilter === "eq.true" && row.is_sms_stub !== true) return Response.json([]);
-        if (url.searchParams.get("submitted_by") === "is.null" && row.submitted_by !== null) return Response.json([]);
-        adminPatchBody = await req.json() as Record<string, unknown>;
-        Object.assign(row, adminPatchBody);
-        return Response.json([row]);
-      }
     }
     throw new Error(`Unexpected fetch in test: ${req.method} ${url.pathname}`);
   };
@@ -601,7 +641,7 @@ async function submitWithMockDb(
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         client_id: clientId,
-        patient_name: "Synthetic Patient",
+        patient_name: patientName,
         patient_age: 41,
         patient_sex: "male",
         chief_complaint: "Headache",
@@ -611,17 +651,29 @@ async function submitWithMockDb(
         symptoms: [],
       }),
     });
-    return { res, body: await res.json() as Record<string, unknown>, adminPatchBody };
+    const body = await res.json() as Record<string, unknown>;
+    let visibilityStatus: number | null = null;
+    if (checkCaseVisibility && typeof body.id === "string") {
+      const detailRes = await cases.request(`/api/cases/${body.id}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      visibilityStatus = detailRes.status;
+    }
+    return { res, body, rpcPayload, auditEvents, visibilityStatus };
   } finally {
     globalThis.fetch = original;
   }
 }
 
-Deno.test("submission promotes a same-facility webhook SMS stub hidden by RLS and preserves clinician review", async () => {
+Deno.test("submission promotes a same-facility webhook SMS stub hidden by RLS, assigns ownership, and preserves clinician review", async () => {
   const clientId = crypto.randomUUID();
   const facilityId = "00000000-0000-0000-0000-0000000000a1";
-  const { res, body, adminPatchBody } = await submitWithMockDb({
+  const workerId = "00000000-0000-0000-0000-000000000011";
+  const { res, body, rpcPayload, auditEvents, visibilityStatus } = await submitWithMockDb({
+    workerId,
     facilityId,
+    checkCaseVisibility: true,
     existingRow: {
       id: "00000000-0000-0000-0000-000000000099",
       client_id: clientId,
@@ -644,16 +696,19 @@ Deno.test("submission promotes a same-facility webhook SMS stub hidden by RLS an
   assertEquals(body.is_sms_stub, false);
   assertEquals(body.triage_level, "URGENT");
   assertEquals(body.needs_review, false);
-  assertEquals("id" in (adminPatchBody ?? {}), false);
-  assertEquals("client_id" in (adminPatchBody ?? {}), false);
-  assertEquals("submitted_by" in (adminPatchBody ?? {}), false);
-  assertEquals("facility_id" in (adminPatchBody ?? {}), false);
+  assertEquals(body.submitted_by, workerId);
+  assertEquals(visibilityStatus, 200);
+  assertEquals("id" in (rpcPayload ?? {}), false);
+  assertEquals("client_id" in (rpcPayload ?? {}), false);
+  assertEquals("submitted_by" in (rpcPayload ?? {}), false);
+  assertEquals("facility_id" in (rpcPayload ?? {}), false);
+  assertEquals(auditEvents[0]?.event_type, "PHI_CREATE");
 });
 
-Deno.test("submission retry returns saved receipt for an already-promoted webhook SMS stub", async () => {
+Deno.test("submission retry returns saved receipt with PHI_READ audit and stored needs_review for an already-promoted webhook SMS stub", async () => {
   const clientId = crypto.randomUUID();
   const facilityId = "00000000-0000-0000-0000-0000000000a1";
-  const { res, body, adminPatchBody } = await submitWithMockDb({
+  const { res, body, rpcPayload, auditEvents } = await submitWithMockDb({
     facilityId,
     existingRow: {
       id: "00000000-0000-0000-0000-000000000098",
@@ -668,18 +723,20 @@ Deno.test("submission retry returns saved receipt for an already-promoted webhoo
       triage_level: "ROUTINE",
       triage_confidence: 0.9,
       risk_driver: "Model classified this case as ROUTINE.",
-      needs_review: false,
+      needs_review: true,
       deleted_at: null,
     },
   });
   assertEquals(res.status, 200);
   assertEquals(body.id, "00000000-0000-0000-0000-000000000098");
   assertEquals(body.is_sms_stub, false);
-  assertEquals(adminPatchBody, null);
+  assertEquals(body.needs_review, true);
+  assertEquals(rpcPayload !== null, true);
+  assertEquals(auditEvents[0]?.event_type, "PHI_READ");
 });
 
-Deno.test("submission rejects cross-facility webhook SMS stub promotion with 403", async () => {
-  const { res } = await submitWithMockDb({
+Deno.test("submission rejects cross-facility webhook SMS stub promotion with uniform audited 403", async () => {
+  const { res, body, auditEvents } = await submitWithMockDb({
     facilityId: "00000000-0000-0000-0000-0000000000a1",
     existingRow: {
       id: "00000000-0000-0000-0000-000000000097",
@@ -699,10 +756,12 @@ Deno.test("submission rejects cross-facility webhook SMS stub promotion with 403
     },
   });
   assertEquals(res.status, 403);
+  assertEquals(body.detail, "Not authorized for this case or client_id");
+  assertEquals(auditEvents[0]?.event_type, "PHI_UPDATE");
 });
 
-Deno.test("submission rejects conflicting client_id owned by another submitter with 403", async () => {
-  const { res } = await submitWithMockDb({
+Deno.test("submission rejects conflicting client_id owned by another submitter with uniform audited 403", async () => {
+  const { res, body, auditEvents } = await submitWithMockDb({
     workerId: "00000000-0000-0000-0000-000000000011",
     facilityId: "00000000-0000-0000-0000-0000000000a1",
     existingRow: {
@@ -723,6 +782,38 @@ Deno.test("submission rejects conflicting client_id owned by another submitter w
     },
   });
   assertEquals(res.status, 403);
+  assertEquals(body.detail, "Not authorized for this case or client_id");
+  assertEquals(auditEvents[0]?.event_type, "PHI_UPDATE");
+});
+
+Deno.test("submission rejects same-owner payload mismatch with 409 conflict", async () => {
+  const workerId = "00000000-0000-0000-0000-000000000011";
+  const { res } = await submitWithMockDb({
+    workerId,
+    facilityId: "00000000-0000-0000-0000-0000000000a1",
+    patientName: "Different Patient",
+    existingRow: {
+      id: "00000000-0000-0000-0000-000000000094",
+      client_id: crypto.randomUUID(),
+      is_sms_stub: false,
+      submitted_by: workerId,
+      facility_id: "00000000-0000-0000-0000-0000000000a1",
+      patient_name: "Original Patient",
+      patient_age: 41,
+      patient_sex: "male",
+      chief_complaint: "Headache",
+      created_at: "2026-01-01T00:00:00.000Z",
+      created_offline: false,
+      reviewed_at: null,
+      overridden_triage: null,
+      triage_level: "ROUTINE",
+      triage_confidence: 0.9,
+      risk_driver: "Routine",
+      needs_review: false,
+      deleted_at: null,
+    },
+  });
+  assertEquals(res.status, 409);
 });
 
 Deno.test("submission rejects deleted case record client_id collision with 409", async () => {

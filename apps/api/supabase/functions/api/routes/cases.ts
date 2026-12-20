@@ -146,24 +146,11 @@ async function checkDeteriorationPattern(
 
 function buildStubPromotionPayload(
   record: Record<string, unknown>,
-  existingStub: {
-    reviewed_at: unknown;
-    overridden_triage: unknown;
-    triage_level: unknown;
-    needs_review: boolean | null;
-  },
 ): Record<string, unknown> {
-  const promotedRecord: Record<string, unknown> = { ...record };
-  // BUG-52, REG-05: Preserve clinician review if already conducted on the emergency stub
-  if (existingStub.reviewed_at !== null || existingStub.overridden_triage !== null) {
-    promotedRecord.triage_level = existingStub.triage_level ?? promotedRecord.triage_level;
-    promotedRecord.needs_review = existingStub.needs_review ?? false;
-  }
-
-  // Exclude immutables from update payload (BUG-02, BUG-52)
+  // Exclude immutables and generated columns from update payload (BUG-02, BUG-52)
   const updatePayload: Record<string, unknown> = {};
-  const immutables = new Set(["id", "client_id", "submitted_by", "facility_id"]);
-  for (const [k, v] of Object.entries(promotedRecord)) {
+  const immutables = new Set(["id", "client_id", "submitted_by", "facility_id", "triage_priority"]);
+  for (const [k, v] of Object.entries(record)) {
     if (!immutables.has(k)) {
       updatePayload[k] = v;
     }
@@ -392,13 +379,17 @@ cases.post(
       let response: Record<string, unknown>;
       let isNewOrPromoted = false;
 
-      if (existingRow && existingRow.is_sms_stub) {
-        // BUG-52: Verify submitter authorization before promoting stub
-        if (existingRow.submitted_by && existingRow.submitted_by !== user.sub) {
+      if (existingRow && existingRow.is_sms_stub && existingRow.submitted_by) {
+        // BUG-52: Verify submitter authorization before promoting caller-owned stub
+        if (existingRow.submitted_by !== user.sub) {
           throw new HttpError(403, "Not authorized to promote this SMS stub");
         }
 
-        const updatePayload = buildStubPromotionPayload(record, existingRow);
+        const updatePayload = buildStubPromotionPayload(record);
+        if (existingRow.reviewed_at !== null || existingRow.overridden_triage !== null) {
+          updatePayload.triage_level = existingRow.triage_level ?? updatePayload.triage_level;
+          updatePayload.needs_review = existingRow.needs_review ?? false;
+        }
         const { data: updatedRows, error: updateErr } = await db
           .from("case_records")
           .update(updatePayload)
@@ -427,7 +418,7 @@ cases.post(
         // case before the caller can safely dequeue the event.
         const { data: saved, error } = await db.from("case_records")
           .select(
-            "id, client_id, triage_level, triage_confidence, risk_driver, created_at, created_offline, facility_id, is_sms_stub",
+            "id, client_id, triage_level, triage_confidence, risk_driver, needs_review, created_at, created_offline, facility_id, is_sms_stub, patient_name, patient_age, patient_sex, chief_complaint",
           )
           .eq("client_id", clientUuidStr)
           .eq("submitted_by", user.sub)
@@ -437,87 +428,74 @@ cases.post(
         if (error) throw error;
 
         if (saved?.id) {
-          response = saved;
+          const savedMismatch = (saved.patient_name !== undefined && saved.patient_name !== record.patient_name) ||
+            (saved.patient_age !== undefined && saved.patient_age !== record.patient_age) ||
+            (saved.patient_sex !== undefined && saved.patient_sex !== record.patient_sex) ||
+            (saved.chief_complaint !== undefined && saved.chief_complaint !== record.chief_complaint);
+          if (savedMismatch) {
+            throw new HttpError(409, "Case record with this client_id conflicts with an existing submission");
+          }
+          response = {
+            id: saved.id,
+            client_id: saved.client_id,
+            triage_level: saved.triage_level,
+            triage_confidence: saved.triage_confidence,
+            risk_driver: saved.risk_driver,
+            needs_review: saved.needs_review,
+            created_at: saved.created_at,
+            created_offline: saved.created_offline,
+            facility_id: saved.facility_id,
+            is_sms_stub: saved.is_sms_stub,
+          };
         } else {
           // RLS hides webhook-created SMS stubs (submitted_by IS NULL) from ASHA workers.
-          // Inspect the conflicting row with service role to promote own-facility webhook stubs
-          // or fail closed with deterministic 403/409 statuses on collisions/deletions.
-          const svc = getSupabaseAdmin();
-          const { data: conflictRow, error: conflictErr } = await svc
-            .from("case_records")
-            .select(
-              "id, client_id, is_sms_stub, submitted_by, facility_id, created_at, created_offline, reviewed_at, overridden_triage, triage_level, triage_confidence, risk_driver, needs_review, deleted_at",
-            )
-            .eq("client_id", clientUuidStr)
-            .maybeSingle();
-          if (conflictErr) throw conflictErr;
-          if (!conflictRow) {
-            throw new HttpError(503, "Could not confirm a saved submission. Please retry.");
-          }
-          if (conflictRow.deleted_at !== null) {
-            throw new HttpError(409, "Case record has been deleted and cannot be resubmitted");
-          }
+          // Delegate promotion and collision classification to caller-scoped SECURITY DEFINER RPC.
+          const { data: rpcData, error: rpcErr } = await db.rpc("fn_promote_webhook_sms_stub", {
+            p_client_id: clientUuidStr,
+            p_payload: buildStubPromotionPayload(record),
+          });
+          if (rpcErr) throw rpcErr;
 
-          const sameFacilityWebhookRecord = conflictRow.submitted_by === null &&
-            facilityId !== null &&
-            conflictRow.facility_id === facilityId;
-
-          if (conflictRow.is_sms_stub) {
-            if (!sameFacilityWebhookRecord) {
-              throw new HttpError(403, "Not authorized to promote this SMS stub");
-            }
-            const updatePayload = buildStubPromotionPayload(record, conflictRow);
-            const { data: promotedRows, error: promoteErr } = await svc
-              .from("case_records")
-              .update(updatePayload)
-              .eq("client_id", clientUuidStr)
-              .eq("is_sms_stub", true)
-              .is("submitted_by", null)
-              .is("deleted_at", null)
-              .select();
-            if (promoteErr) throw promoteErr;
-
-            if (promotedRows?.[0]?.id) {
-              response = promotedRows[0];
-              isNewOrPromoted = true;
-            } else {
-              const { data: retriedSaved, error: retryErr } = await svc
-                .from("case_records")
-                .select(
-                  "id, client_id, triage_level, triage_confidence, risk_driver, created_at, created_offline, facility_id, is_sms_stub",
-                )
-                .eq("client_id", clientUuidStr)
-                .is("submitted_by", null)
-                .eq("facility_id", facilityId)
-                .eq("is_sms_stub", false)
-                .is("deleted_at", null)
-                .maybeSingle();
-              if (retryErr) throw retryErr;
-              if (!retriedSaved?.id) {
+          const outcome = rpcData as { status?: string; row?: Record<string, unknown> } | null;
+          switch (outcome?.status) {
+            case "promoted":
+              if (!outcome.row || typeof outcome.row.id !== "string") {
                 throw new HttpError(503, "Could not confirm a saved submission. Please retry.");
               }
-              response = retriedSaved;
-            }
-          } else if (sameFacilityWebhookRecord) {
-            response = {
-              id: conflictRow.id,
-              client_id: conflictRow.client_id,
-              triage_level: conflictRow.triage_level,
-              triage_confidence: conflictRow.triage_confidence,
-              risk_driver: conflictRow.risk_driver,
-              created_at: conflictRow.created_at,
-              created_offline: conflictRow.created_offline,
-              facility_id: conflictRow.facility_id,
-              is_sms_stub: conflictRow.is_sms_stub,
-            };
-          } else {
-            throw new HttpError(403, "Not authorized for an existing case with this client_id");
+              response = outcome.row;
+              isNewOrPromoted = true;
+              break;
+            case "already_promoted":
+              if (!outcome.row || typeof outcome.row.id !== "string") {
+                throw new HttpError(503, "Could not confirm a saved submission. Please retry.");
+              }
+              response = outcome.row;
+              break;
+            case "deleted":
+              throw new HttpError(409, "Case record has been deleted and cannot be resubmitted");
+            case "conflict":
+              throw new HttpError(409, "Case record with this client_id conflicts with an existing submission");
+            case "forbidden":
+              await logPhiAccess({
+                eventType: AuditEventType.PHI_UPDATE,
+                userId: user.sub ?? "unknown",
+                userRole: role,
+                resourceType: "case_records",
+                resourceId: null,
+                facilityId,
+                ipAddress: getClientIp(c),
+                details: { action: "submit_collision_denied", outcome: "denied" },
+              });
+              throw new HttpError(403, "Not authorized for this case or client_id");
+            case "not_found":
+            default:
+              throw new HttpError(503, "Could not confirm a saved submission. Please retry.");
           }
         }
       }
 
       await logPhiAccess({
-        eventType: AuditEventType.PHI_CREATE,
+        eventType: isNewOrPromoted ? AuditEventType.PHI_CREATE : AuditEventType.PHI_READ,
         userId: user.sub ?? "unknown",
         userRole: role,
         resourceType: "case_records",
@@ -527,6 +505,7 @@ cases.post(
         details: {
           created_offline: Boolean(form.created_offline),
           needs_review: Boolean(response.needs_review ?? record.needs_review),
+          ...(isNewOrPromoted ? {} : { idempotent_retry: true }),
         },
       });
 

@@ -91,7 +91,7 @@ def _decode_local(token: str) -> Optional[dict]:
             settings.supabase_jwt_secret,
             algorithms=[ALGORITHM],
             audience=AUDIENCE,
-            options={"verify_aud": True, "verify_exp": True},
+            options={"verify_aud": True, "verify_exp": True, "require": ["exp"]},
         )
     except jwt.PyJWTError:
         return None
@@ -129,7 +129,7 @@ def _verify_token(token: str) -> dict:
             settings.supabase_jwt_secret,
             algorithms=[ALGORITHM],
             audience=AUDIENCE,
-            options={"verify_aud": True, "verify_exp": True},
+            options={"verify_aud": True, "verify_exp": True, "require": ["exp"]},
         )
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid authentication token")
@@ -272,7 +272,7 @@ def verify_sub_for_rate_limit(token: str) -> str | None:
                     public_key,
                     algorithms=["RS256", "ES256"],
                     audience=AUDIENCE,
-                    options={"verify_aud": True, "verify_exp": True},
+                    options={"verify_aud": True, "verify_exp": True, "require": ["exp"]},
                 )
                 return verified_claims.get("sub")
     except Exception:

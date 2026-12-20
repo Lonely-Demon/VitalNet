@@ -301,3 +301,21 @@ async def test_list_referrals_without_facility_returns_uniform_pagination_shape(
         user={"resolved_role": "doctor", "resolved_facility_id": None},
     )
     assert page == {"referrals": [], "hasMore": False, "nextCursor": None}
+
+
+def test_referral_reason_rejects_whitespace_and_trims():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="blank"):
+        CreateReferralRequest(
+            receiving_facility_id=FACILITY_TARGET_ID,
+            reason="   \t\n  ",
+            urgency="URGENT",
+        )
+
+    req = CreateReferralRequest(
+        receiving_facility_id=FACILITY_TARGET_ID,
+        reason="  Cardiology consult needed  ",
+        urgency="URGENT",
+    )
+    assert req.reason == "Cardiology consult needed"

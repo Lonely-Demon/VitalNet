@@ -380,7 +380,7 @@ async def export_cases(
     date_from: str,
     date_to: str,
     authorization: str = Header(None),
-    user: dict = Depends(require_role("doctor", "admin", "supervisor", "super_admin")),
+    user: dict = Depends(require_role("doctor", "admin", "super_admin")),
 ):
     """
     Streams a CSV of case records in [date_from, date_to] for facility

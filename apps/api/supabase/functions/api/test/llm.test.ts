@@ -173,7 +173,11 @@ Deno.test("Gemini synthetic-development opt-in is required and staging/productio
     );
   };
   try {
-    _setConfigForTest(testConfig({ geminiApiKey: "synthetic", geminiSyntheticDevEnabled: true }));
+    _setConfigForTest(testConfig({
+      geminiApiKey: "synthetic",
+      geminiSyntheticDevEnabled: true,
+      externalPatientTextEnabled: true,
+    }));
     const dev = await generateProtocolAnswer("Synthetic protocol question", "en");
     assertEquals(dev.generated, true);
     assertEquals(calls, 1);
@@ -187,7 +191,12 @@ Deno.test("Gemini synthetic-development opt-in is required and staging/productio
     assertEquals(calls, 2);
 
     for (const environment of ["staging", "production"] as const) {
-      _setConfigForTest(testConfig({ environment, geminiApiKey: "synthetic", geminiSyntheticDevEnabled: true }));
+      _setConfigForTest(testConfig({
+        environment,
+        geminiApiKey: "synthetic",
+        geminiSyntheticDevEnabled: true,
+        externalPatientTextEnabled: true,
+      }));
       const disabled = await generateProtocolAnswer("Synthetic protocol question", "en");
       assertEquals(disabled.generated, false);
       const briefingDisabled = await generateBriefing(FORM, {
@@ -200,7 +209,7 @@ Deno.test("Gemini synthetic-development opt-in is required and staging/productio
       assertEquals(calls, 2);
     }
 
-    _setConfigForTest(testConfig({ geminiApiKey: "synthetic" }));
+    _setConfigForTest(testConfig({ geminiApiKey: "synthetic", externalPatientTextEnabled: true }));
     const noOptIn = await generateProtocolAnswer("Synthetic protocol question", "en");
     assertEquals(noOptIn.generated, false);
     const noOptInBriefing = await generateBriefing(FORM, {
@@ -285,6 +294,30 @@ Deno.test("generateBriefing: fallback segregates rule-mandated vs symptom-inferr
 Deno.test("local patient text bypasses configured providers", async () => {
   _setConfigForTest(testConfig({
     externalPatientTextEnabled: false,
+    groqApiKey: "synthetic",
+    geminiApiKey: "synthetic",
+  }));
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = () => {
+    calls++;
+    return Promise.reject(new Error("Unexpected provider request"));
+  };
+  try {
+    const triage = { triage_level: "URGENT", confidence_score: 1, risk_driver: "fever", low_confidence: false };
+    const briefing = await generateBriefing(FORM, triage);
+    const summary = await generatePatientSummary(briefing, triage, "en");
+    assertEquals(briefing.llm_status, "fallback");
+    assertEquals(summary.generated, false);
+    assertEquals(calls, 0);
+  } finally {
+    globalThis.fetch = original;
+    _setConfigForTest(testConfig());
+  }
+});
+
+Deno.test("omitted externalPatientTextEnabled fails closed to local fallback", async () => {
+  _setConfigForTest(testConfig({
     groqApiKey: "synthetic",
     geminiApiKey: "synthetic",
   }));

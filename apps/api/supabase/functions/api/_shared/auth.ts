@@ -187,7 +187,11 @@ export async function resolveProfile(
     setProfileCacheEntry(userId, entry);
     return entry;
   } catch {
-    // A failed refresh must never extend an expired authorization grant.
+    if (cached && now - cached.checkedAt < config.revocationRecheckSeconds + 60) {
+      // Bounded grace window on transient profile-service failures; never
+      // refreshes checkedAt or overrides a cached inactive entry.
+      return cached;
+    }
     throw new HttpError(503, "Profile service unavailable");
   }
 }

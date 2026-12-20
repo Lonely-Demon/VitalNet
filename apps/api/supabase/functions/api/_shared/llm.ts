@@ -530,7 +530,7 @@ export async function generateBriefing(
   form: BriefingFormInput,
   triageResult: BriefingTriageInput,
 ): Promise<Briefing> {
-  if (getConfig().externalPatientTextEnabled === false) return fallbackBriefing(triageResult, form);
+  if (getConfig().externalPatientTextEnabled !== true) return fallbackBriefing(triageResult, form);
   if (llmCircuitBreaker.isOpen()) {
     console.warn("LLM circuit breaker is OPEN — fast-failing to Tier-5 clinical synthesizer (<10ms)");
     return fallbackBriefing(triageResult, form);
@@ -671,7 +671,7 @@ export async function generatePatientSummary(
   const config = getConfig();
   const languageName = LANGUAGE_NAMES[language] ?? "English";
 
-  if (config.externalPatientTextEnabled === false || !config.groqApiKey) {
+  if (config.externalPatientTextEnabled !== true || !config.groqApiKey) {
     return { summary: fallbackPatientSummary(triageResult), generated: false };
   }
 
