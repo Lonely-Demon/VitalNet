@@ -157,6 +157,8 @@ export default function IntakeForm() {
   const [historyLoading, setHistoryLoading] = useState(false)
   const [qrModalOpen, setQrModalOpen] = useState(false)
   const [draftRecovery, setDraftRecovery] = useState(false)
+  const [draftStorageWarning, setDraftStorageWarning] = useState(false)
+  const [draftClearError, setDraftClearError] = useState(false)
   const [queueSyncing, setQueueSyncing] = useState(false)
 
   const { profile } = useAuth()
@@ -176,14 +178,21 @@ export default function IntakeForm() {
     let mounted = true
     setDraftOwner(null)
     setDraftRecovery(false)
+    setDraftStorageWarning(false)
+    setDraftClearError(false)
     setForm(emptyForm)
     if (!profileId) return
     loadDraft().then(draft => {
       if (!mounted || !draft) return
       setForm(draft)
       showToast('Restored unsaved draft', 'info')
-    }).catch(() => {
-      if (mounted) setDraftRecovery(true)
+    }).catch((err) => {
+      if (!mounted) return
+      if (err?.message === 'DRAFT_STORAGE_UNAVAILABLE') {
+        setDraftStorageWarning(true)
+      } else {
+        setDraftRecovery(true)
+      }
     }).finally(() => {
       if (mounted) setDraftOwner(profileId)
     })
@@ -475,10 +484,46 @@ export default function IntakeForm() {
     <form onSubmit={handleSubmit} className="max-w-xl mx-auto p-6 md:p-8 mt-6 mb-20 bg-surface shadow-card border border-leaf/40 rounded-xl hover:shadow-card-hover transition-shadow duration-300 relative pb-32">
       <h1 className="text-2xl font-display font-bold text-text tracking-tight mb-8 text-center">{t('intakeForm.title')}</h1>
 
+      {draftStorageWarning && (
+        <div role="status" className="bg-urgent/10 border border-urgent/30 text-urgent px-4 py-3 rounded-md mb-4 text-sm">
+          {t('intakeForm.errors.draftStorageUnavailable')}
+        </div>
+      )}
       {draftRecovery && (
         <div role="alert" className="bg-urgent/10 border border-urgent/30 text-urgent px-4 py-3 rounded-md mb-4 text-sm">
           {t('intakeForm.errors.draftUnreadable')}
-          <button type="button" className="ml-2 underline font-semibold" onClick={async () => { await clearDraft(); setDraftRecovery(false); setForm(emptyForm) }}>{t('intakeForm.actions.clearUnreadableDraft')}</button>
+          <button
+            type="button"
+            className="ml-2 underline font-semibold"
+            onClick={async () => {
+              try {
+                await clearDraft()
+                setDraftRecovery(false)
+                setDraftClearError(false)
+                setForm(emptyForm)
+              } catch {
+                setDraftClearError(true)
+              }
+            }}
+          >
+            {t('intakeForm.actions.clearUnreadableDraft')}
+          </button>
+          {draftClearError && (
+            <div className="mt-2 text-xs">
+              <span>{t('intakeForm.errors.draftClearFailed')}</span>
+              <button
+                type="button"
+                className="ml-2 underline font-semibold"
+                onClick={() => {
+                  setDraftRecovery(false)
+                  setDraftClearError(false)
+                  setForm(emptyForm)
+                }}
+              >
+                {t('intakeForm.actions.continueFreshForm')}
+              </button>
+            </div>
+          )}
         </div>
       )}
       {error && (
