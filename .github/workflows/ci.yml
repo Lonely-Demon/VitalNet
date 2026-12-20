@@ -199,15 +199,8 @@ jobs:
       - name: Run Pytest
         # test_e2e.py is an integration test needing a live server + real
         # Supabase project — excluded here. tests/conftest.py supplies
-        # fallback fake creds for the unit/safety/authz tests when secrets
-        # aren't configured for this run.
+        # synthetic credentials so PR and push unit runs need no secrets.
         run: python -m pytest backend/tests/ -v --ignore=backend/tests/test_e2e.py
-        env:
-          SUPABASE_URL: ${{ secrets.TEST_SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.TEST_SUPABASE_ANON_KEY }}
-          SUPABASE_JWT_SECRET: ${{ secrets.TEST_SUPABASE_JWT_SECRET }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.TEST_SUPABASE_SERVICE_ROLE_KEY }}
-          GROQ_API_KEY: ${{ secrets.TEST_GROQ_API_KEY }}
 
   build-frontend:
     runs-on: ubuntu-latest

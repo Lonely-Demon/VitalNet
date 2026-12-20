@@ -2303,8 +2303,8 @@ for the earlier migrations and the rollout hold.
 The earlier four-model chain describes the historical provider setup. Both
 servers now require an explicit synthetic-development opt-in for Gemini.
 Set `EXTERNAL_PATIENT_TEXT_ENABLED=false` to use local clinical
-briefings and patient summaries. The setting defaults to enabled when omitted
-for existing installations. Voice and protocol Q&A have independent code paths.
+briefings and patient summaries. The setting defaults to disabled (`false`) when
+omitted so patient text stays local unless explicitly enabled. Voice and protocol Q&A have independent code paths.
 See [processor evidence](PROCESSOR_EVIDENCE.md).
 
 ### 58. Verify the current build without changing the clinical baseline

@@ -122,9 +122,8 @@ docs — start with whichever matches what you're trying to do:
   `admin` — enforced both via backend `require_role()` dependencies and
   Supabase Row Level Security. `supervisor` (modeled on NHM's real ASHA
   Facilitator role) gets an aggregate-only team dashboard and cannot access direct case rows,
-  export individual data, or revoke patient consent — see `docs/DECISIONS.md` §25. An Admin panel manages users
-  (including CSV bulk onboarding), facilities, system stats, and the PHI
-  audit log.
+  export individual data, or revoke patient consent — see `docs/DECISIONS.md` §25. An Admin panel manages facility users
+  (including CSV bulk onboarding) and facilities; super-admins and supervisors hold cross-facility governance roles without direct patient-row access for supervisors.
 - **Outbreak signals**: a lightweight EARS C2 aberration-detection
   dashboard over facility symptom counts — informational only, not a
   validated surveillance system (`docs/DECISIONS.md` §26).

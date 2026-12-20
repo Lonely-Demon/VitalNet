@@ -243,7 +243,7 @@ final fingerprint query each receive a simulated service claim scoped to
 their own connection. The restricted-role tests run in separate sessions.
 
 The replay first requires zero rows from `workflow_preflight.sql` and then
-runs two functional checks.
+runs functional, contract, and negative regression checks:
 
 1. `backend/supabase/ci_rls_regression_check.sql` seeds synthetic profiles,
    facilities and cases, sets the authenticated role and simulates JWT claims
@@ -252,8 +252,19 @@ runs two functional checks.
    anonymous startup probe, duplicate rejection, the sending and receiving
    roles, immutable referral links, transition order and a 48-hour follow-up
    on the original case. It rolls back its changes.
+3. `backend/supabase/ci_continuity_check.sql` verifies submitter column
+   protection, clinician review preservation on SMS promotion, follow-up
+   completion, and atomic DSR erasure (`fn_erase_case_pii`).
+4. Anonymous `SELECT public.edge_contract_ready()` as `ROLE anon`, plus
+   `tools/release/edge_preflight.sql` verifying phase 56–58 prerequisites,
+   triggers, `SECURITY INVOKER` / `search_path`, and least-privilege grants.
+5. `backend/tests/sql/pr*.sql` regression and negative contract checks
+   (`pr192_escalation_trigger.sql`, `pr192_followup_preservation.sql`,
+   `pr192_referral_dedup_and_insert_guard.sql`, `pr194_get_user_role_grant.sql`,
+   `pr194_promotion_ownership.sql`, `pr194_edge_contract_negative.sql`,
+   `pr193_edge_preflight_negative.sql`).
 
-Both checks run without live credentials. The separate weekly
+All replay checks run without live credentials. The separate weekly
 `live-schema-fingerprint` job calls `fn_schema_fingerprint()` with the
 configured Supabase secrets and compares the result with a reviewed
 32-character lowercase hexadecimal fingerprint. Missing configuration,
