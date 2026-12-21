@@ -616,6 +616,14 @@ test('a complete Edge deployment needs only the matching secure function URL', (
   }
   assert.throws(() => validateApiRouting({ ...env, VITE_API_BACKEND: 'typo' }))
   assert.throws(() => validateApiRouting({ ...env, VITE_API_BACKEND: 'legacy' }))
+  assert.throws(
+    () => validateApiRouting({ ...env, VITE_SUPABASE_URL: undefined }),
+    /VITE_SUPABASE_URL/
+  )
+  assert.throws(
+    () => validateApiRouting({ ...env, VITE_SUPABASE_URL: 'not-a-url' }),
+    /VITE_SUPABASE_URL/
+  )
   validateApiRouting({ ...env, VITE_SUPABASE_URL: 'http://127.0.0.1:54321',
     VITE_EDGE_API_BASE_URL: 'http://127.0.0.1:54321/functions/v1/api' })
 })

@@ -400,7 +400,7 @@ referral.get("/api/referrals", rateLimit(60, 60), requireRole("doctor", "admin")
   }
 
   if (user.resolvedRole !== "admin" && !user.resolvedFacilityId) {
-    return c.json({ referrals: [] });
+    return c.json({ referrals: [], hasMore: false, nextCursor: null });
   }
 
   const db = getSupabaseForUser(user.token);

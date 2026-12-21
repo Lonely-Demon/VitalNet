@@ -271,8 +271,8 @@ backend/
 │   │   │                            BOTH the dedicated 'vitalnet.audit' logger
 │   │   │                            AND the phi_audit_log Postgres table
 │   │   │                            (best-effort synchronous insert via
-│   │   │                            supabase_admin) — viewable via GET
-│   │   │                            /api/admin/audit-log / AdminAuditLog.jsx.
+│   │   │                            supabase_admin); `/api/admin/audit-log`
+│   │   │                            returns 403 (restricted to Supervisor Governance).
 │   │   ├── correlation.py            Single contextvar for X-Request-ID, shared by
 │   │   │                            the logging formatter and route handlers.
 │   │   ├── logging.py                JSON structured logging setup (setup_logging()),
@@ -974,7 +974,9 @@ apps/web/src/
 │   │                          plus plain text; shown once after a NEW patient's first
 │   │                          submission — docs/DECISIONS.md §21).
 │   └── admin/                 AdminUsers (includes the CSV bulk-import upload/preview
-│                              flow), AdminFacilities, AdminStats, AdminAuditLog.
+│                              flow), AdminFacilities (legacy AdminStats/AdminAuditLog
+│                              removed; `/api/admin/stats` and `/api/admin/audit-log`
+│                              return 403 / replaced by supervisor governance).
 public/
 │   ├── sw-push.js               Web Push `push`/`notificationclick` handlers, injected
 │   │                            into the Workbox-generated service worker via
@@ -1260,8 +1262,8 @@ credentials this session never had.
   `resource_id`, `facility_id`, `ip_address`, `details` (JSONB),
   `created_at`. INSERT-only via RLS; SELECT restricted to `admin`.
   `app/core/audit.py::log_phi_access()` writes here (best-effort, non-
-  blocking) in addition to the `vitalnet.audit` structured logger — viewable
-  via `GET /api/admin/audit-log` / `AdminAuditLog.jsx`.
+  blocking) in addition to the `vitalnet.audit` structured logger (`GET
+  /api/admin/audit-log` returns 403; restricted to Supervisor Governance).
 - `case_outcomes` — real-world patient outcome per case (`case_id`,
   `recorded_by`, `actual_severity`, `patient_disposition`, `outcome_notes`,
   `recorded_at`). Insert-only (immutable — corrections are new rows), the

@@ -29,7 +29,9 @@ export function validatePushEndpoint(endpoint: string): void {
     throw new HttpError(400, "Invalid push endpoint URL");
   }
 
-  if (url.protocol !== "https:" || url.username || url.password || url.port || url.hash) {
+  if (
+    url.protocol !== "https:" || url.username || url.password || (url.port && url.port !== "443") || url.hash
+  ) {
     throw new HttpError(400, "Push endpoint must use HTTPS");
   }
 

@@ -61,7 +61,7 @@ jobs:
 
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed  # v2.0.5
         with:
-          deno-version: v2.x
+          deno-version: '2.9.8'
 
       - name: Format check
         working-directory: apps/api/supabase/functions/api
@@ -82,6 +82,7 @@ jobs:
       - name: Verify clinical model and packaged Edge entrypoint
         id: package
         run: |
+          python3 -m unittest apps/api/test_package_edge.py
           python3 tools/training/validate_tree_bundle.py
           python3 apps/api/package_edge.py "$RUNNER_TEMP/edge-release"
           cd "$RUNNER_TEMP/edge-release/supabase/functions/api"
@@ -139,7 +140,7 @@ jobs:
 
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
         with:
-          deno-version: v2.x
+          deno-version: '2.9.8'
 
       - name: Validate isolated deployment package
         env:
@@ -156,6 +157,9 @@ jobs:
         with:
           version: '2.76.15'
 
+      # Protect the production environment with required reviewers in GitHub
+      # repository settings before enabling production cutover. Edge runtime
+      # defaults EXTERNAL_PATIENT_TEXT_ENABLED to false (privacy-by-default).
       - name: Deploy reviewed revision to the selected project
         env:
           TARGET: ${{ inputs.target }}

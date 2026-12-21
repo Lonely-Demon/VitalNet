@@ -8,6 +8,18 @@
 const MAX_RETRIES = 3
 const INITIAL_BACKOFF_MS = 500
 const MAX_BACKOFF_MS = 4000
+const MIN_RETRY_AFTER_MS = 1000
+const MAX_RETRY_AFTER_MS = 10000
+
+export function parseRetryAfterMs(response) {
+  const raw = response?.headers?.get?.('Retry-After')
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!/^\d+(?:\.\d+)?$/.test(trimmed)) return null
+  const seconds = Number(trimmed)
+  if (!Number.isFinite(seconds)) return null
+  return Math.min(MAX_RETRY_AFTER_MS, Math.max(MIN_RETRY_AFTER_MS, Math.round(seconds * 1000)))
+}
 
 function isRetryable(response) {
   if (!response) return true // network error — always retryable
@@ -33,8 +45,9 @@ export async function fetchWithRetry(url, options, { maxRetries = MAX_RETRIES } 
     try {
       const res = await fetch(url, options)
       if (attempt < maxRetries && isRetryable(res)) {
+        const delayMs = parseRetryAfterMs(res) ?? getBackoffDelay(attempt)
         console.warn(`[VitalNet] Retrying ${url} (attempt ${attempt + 1}/${maxRetries}, status ${res.status})`)
-        await new Promise((resolve) => setTimeout(resolve, getBackoffDelay(attempt)))
+        await new Promise((resolve) => setTimeout(resolve, delayMs))
         continue
       }
       return res

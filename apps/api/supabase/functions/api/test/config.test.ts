@@ -1,5 +1,5 @@
 import { assertEquals } from "@std/assert";
-import { allowedOrigins, type Config } from "../_shared/config.ts";
+import { _resetConfigForTest, allowedOrigins, type Config, getConfig } from "../_shared/config.ts";
 
 function baseConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -50,4 +50,27 @@ Deno.test("allowedOrigins: cors_allowed_origins is comma-split, trimmed, and de-
     }),
   );
   assertEquals(origins, ["https://app.example.com", "https://staging.example.com"]);
+});
+
+Deno.test("getConfig: defaults environment to production and externalPatientTextEnabled to false", () => {
+  const prevEnv = Deno.env.get("ENVIRONMENT");
+  const prevExternal = Deno.env.get("EXTERNAL_PATIENT_TEXT_ENABLED");
+  const prevDeploy = Deno.env.get("DENO_DEPLOYMENT_ID");
+  try {
+    Deno.env.delete("ENVIRONMENT");
+    Deno.env.delete("EXTERNAL_PATIENT_TEXT_ENABLED");
+    Deno.env.delete("DENO_DEPLOYMENT_ID");
+    _resetConfigForTest();
+    const cfg = getConfig();
+    assertEquals(cfg.environment, "production");
+    assertEquals(cfg.externalPatientTextEnabled, false);
+  } finally {
+    _resetConfigForTest();
+    if (prevEnv !== undefined) Deno.env.set("ENVIRONMENT", prevEnv);
+    else Deno.env.delete("ENVIRONMENT");
+    if (prevExternal !== undefined) Deno.env.set("EXTERNAL_PATIENT_TEXT_ENABLED", prevExternal);
+    else Deno.env.delete("EXTERNAL_PATIENT_TEXT_ENABLED");
+    if (prevDeploy !== undefined) Deno.env.set("DENO_DEPLOYMENT_ID", prevDeploy);
+    else Deno.env.delete("DENO_DEPLOYMENT_ID");
+  }
 });

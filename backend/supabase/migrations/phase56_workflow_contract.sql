@@ -6,6 +6,7 @@ LANGUAGE sql STABLE SECURITY INVOKER
 SET search_path = pg_catalog
 AS $$
   SELECT to_regprocedure('public.fn_open_case_counts()') IS NOT NULL
+    AND has_function_privilege('authenticated', to_regprocedure('public.fn_open_case_counts()'), 'EXECUTE') IS TRUE
     AND EXISTS (
       SELECT 1 FROM pg_trigger
       WHERE tgrelid = 'public.referrals'::regclass

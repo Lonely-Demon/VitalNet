@@ -52,14 +52,14 @@ let cached: Config | null = null;
  * mid-invocation, and re-reading on every request is pointless work. */
 export function getConfig(): Config {
   if (cached) return cached;
-  const rawEnvironment = env("ENVIRONMENT") || (env("DENO_DEPLOYMENT_ID") ? "production" : "");
-  // Unset local runtimes default to development; an unrecognized deployment
-  // label fails closed as production so it cannot enable dev-only providers.
-  const environment = rawEnvironment === ""
-    ? "development"
-    : rawEnvironment === "development" || rawEnvironment === "staging" || rawEnvironment === "production"
-    ? rawEnvironment
-    : "production";
+  const rawEnvironment = env("ENVIRONMENT");
+  // Unset or unrecognized deployment labels fail closed as production so
+  // dev-only CORS origins, disabled HSTS, or dev-only providers cannot be
+  // enabled by omission.
+  const environment =
+    rawEnvironment === "development" || rawEnvironment === "staging" || rawEnvironment === "production"
+      ? rawEnvironment
+      : "production";
   cached = {
     supabaseUrl: env("SUPABASE_URL"),
     supabaseAnonKey: env("SUPABASE_ANON_KEY"),
@@ -71,7 +71,7 @@ export function getConfig(): Config {
     jwtLocalVerification: envBool("JWT_LOCAL_VERIFICATION", true),
     revocationRecheckSeconds: envInt("REVOCATION_RECHECK_SECONDS", 300),
     csrfToken: env("CSRF_TOKEN") || "vitalnet-spa",
-    externalPatientTextEnabled: envBool("EXTERNAL_PATIENT_TEXT_ENABLED", true),
+    externalPatientTextEnabled: envBool("EXTERNAL_PATIENT_TEXT_ENABLED", false),
     groqApiKey: env("GROQ_API_KEY"),
     geminiApiKey: env("GEMINI_API_KEY"),
     geminiSyntheticDevEnabled: rawEnvironment === "development" && envBool("GEMINI_SYNTHETIC_DEV_ENABLED", false),
@@ -88,6 +88,11 @@ export function getConfig(): Config {
 /** Test-only: force-inject a config so tests don't depend on real env vars. */
 export function _setConfigForTest(next: Config): void {
   cached = next;
+}
+
+/** Test-only: clear cached config so subsequent getConfig() re-reads Deno.env. */
+export function _resetConfigForTest(): void {
+  cached = null;
 }
 
 export function allowedOrigins(config: Config): string[] {

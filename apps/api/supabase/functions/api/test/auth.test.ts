@@ -12,7 +12,9 @@ import {
   _hasProfileCacheKeyForTest,
   _resetProfileCacheForTest,
   _setProfileCacheForTest,
+  getCurrentUser,
   PROFILE_CACHE_MAX_ENTRIES,
+  resolveProfile,
   verifyToken,
 } from "../_shared/auth.ts";
 import { _setConfigForTest, type Config } from "../_shared/config.ts";
@@ -130,6 +132,56 @@ Deno.test("profileCache: enforces 10,000-entry upper bound and LRU eviction (A1-
   assertEquals(_hasProfileCacheKeyForTest("user-1"), false);
   // new entry exists
   assertEquals(_hasProfileCacheKeyForTest("user-overflow-1"), true);
+});
+
+Deno.test("resolveProfile: uses bounded 60s grace window on transient failure and fails closed otherwise", async () => {
+  _resetProfileCacheForTest();
+  _setConfigForTest(testConfig({ revocationRecheckSeconds: 300 }));
+  const now = Date.now() / 1000;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () => Promise.resolve(Response.json({ message: "db transient" }, { status: 500 }));
+  try {
+    // 1. Uncached user -> 503
+    await assertRejects(() => resolveProfile("uncached-user", "tok"), HttpError);
+
+    // 2. Expired beyond TTL (310s) but inside +60s grace (360s) -> returns cached
+    _setProfileCacheForTest("grace-user", {
+      checkedAt: now - 310,
+      isActive: true,
+      role: "doctor",
+      facilityId: "fac-1",
+    });
+    const graced = await resolveProfile("grace-user", "tok");
+    assertEquals(graced.isActive, true);
+    assertEquals(graced.role, "doctor");
+
+    // 3. Cached inactive user inside grace -> still fails closed (403) in getCurrentUser
+    const inactiveToken = await signToken({ sub: "inactive-grace-user" });
+    _setProfileCacheForTest("inactive-grace-user", {
+      checkedAt: now - 310,
+      isActive: false,
+      role: "doctor",
+      facilityId: "fac-1",
+    });
+    const inactiveErr = await assertRejects(
+      () => getCurrentUser(`Bearer ${inactiveToken}`),
+      HttpError,
+    );
+    assertEquals(inactiveErr.status, 403);
+
+    // 4. Past grace window (365s) -> 503
+    _setProfileCacheForTest("stale-user", {
+      checkedAt: now - 365,
+      isActive: true,
+      role: "doctor",
+      facilityId: "fac-1",
+    });
+    const staleErr = await assertRejects(() => resolveProfile("stale-user", "tok"), HttpError);
+    assertEquals(staleErr.status, 503);
+  } finally {
+    globalThis.fetch = originalFetch;
+    _resetProfileCacheForTest();
+  }
 });
 
 // Note: jwtLocalVerification=false and the JWKS/ES256 path both require a

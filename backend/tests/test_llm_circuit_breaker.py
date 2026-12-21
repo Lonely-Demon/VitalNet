@@ -42,6 +42,7 @@ async def test_generate_briefing_keeps_local_summary_when_egress_is_disabled(mon
 async def test_generate_briefing_preserves_deterministic_fallback_on_gemini_failures(monkeypatch, failure):
     monkeypatch.setattr(llm, "_groq_client", None)
     monkeypatch.setattr(llm, "_gemini_configured", True)
+    monkeypatch.setattr(llm.settings, "external_patient_text_enabled", True)
     monkeypatch.setattr(llm.settings, "environment", "development")
     monkeypatch.setattr(llm.settings, "gemini_synthetic_dev_enabled", True)
     llm_circuit_breaker.reset()
@@ -59,6 +60,7 @@ async def test_generate_briefing_preserves_deterministic_fallback_on_gemini_fail
     assert result["llm_status"] == "fallback"
     assert result["_model_used"] == "deterministic-clinical-core-v1"
     assert result["triage_level"] == "EMERGENCY"
+    assert mock_call.await_count >= 1
 
 
 @pytest.mark.asyncio

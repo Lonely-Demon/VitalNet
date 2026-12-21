@@ -39,8 +39,20 @@ async def transcribe_audio(
     if base_content_type not in ALLOWED_CONTENT_TYPES:
         raise HTTPException(status_code=415, detail=f"Unsupported audio content type: {file.content_type}")
 
-    # Read at most one byte past the cap. UploadFile.read() without a size
-    # limit materializes an arbitrarily large request before we can reject it.
+    headers = getattr(request, "headers", None)
+    raw_len = headers.get("content-length") if headers else None
+    if raw_len is not None:
+        try:
+            content_length = int(raw_len)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header") from exc
+        if content_length < 0:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header")
+        if content_length > MAX_AUDIO_BYTES + 65536:
+            raise HTTPException(status_code=413, detail="Audio file too large (max 10 MB)")
+
+    # Read at most one byte past the cap to bound in-memory audio buffering
+    # after Starlette multipart parsing (alongside the Content-Length pre-check above).
     audio_bytes = await file.read(MAX_AUDIO_BYTES + 1)
     if not audio_bytes:
         raise HTTPException(status_code=400, detail="Empty audio file")

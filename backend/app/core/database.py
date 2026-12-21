@@ -127,37 +127,20 @@ def extract_bearer_token(authorization: Optional[str]) -> str:
     return token
 
 
-# Validate projections without reading patient records. RPC signatures are checked
-# separately during deployment because execution requires authenticated roles.
-REQUIRED_PROJECTIONS = {
-    "facilities": "id,capacity_status,is_active",
-    "profiles": "id,facility_id,role,is_active",
-    "case_records": (
-        "id,client_id,triage_level,needs_review,follow_up_required,"
-        "follow_up_due_at,follow_up_completed_at,age_months,muac_mm,paediatric_advisory"
-    ),
-    "referrals": (
-        "id,case_id,referring_facility_id,receiving_facility_id,"
-        "status,sbar_version,sbar_draft"
-    ),
-    "case_outcomes": "case_id,actual_severity",
-}
-
-
+# Validate workflow and schema contracts via metadata-only anonymous RPCs
+# (phases 56 and 58) without issuing PostgREST SELECT probes on PHI tables.
 def validate_schema_compatibility() -> None:
-    """Fail before serving requests if a core PostgREST projection is unavailable."""
-    for table, columns in REQUIRED_PROJECTIONS.items():
-        try:
-            supabase_anon.table(table).select(columns).limit(0).execute()
-        except Exception as exc:
-            raise RuntimeError(
-                f"Database schema compatibility check failed for table '{table}'. "
-                "Check applied migrations, API grants and the PostgREST schema cache."
-            ) from exc
-
+    """Fail before serving requests if workflow or Edge schema contracts are unavailable."""
     try:
-        ready = supabase_anon.rpc("workflow_contract_ready", {}).execute().data
+        workflow_ready = supabase_anon.rpc("workflow_contract_ready", {}).execute().data
     except Exception as exc:
         raise RuntimeError("Workflow contract unavailable. Apply migrations through phase 56.") from exc
-    if ready is not True:
+    if workflow_ready is not True:
         raise RuntimeError("Referral trigger, unique index or capacity RPC missing. Check phases 28, 55 and 56.")
+
+    try:
+        edge_ready = supabase_anon.rpc("edge_contract_ready", {}).execute().data
+    except Exception as exc:
+        raise RuntimeError("Edge schema contract unavailable. Apply migrations through phase 58.") from exc
+    if edge_ready is not True:
+        raise RuntimeError("Schema contract check failed. Check phases 57 and 58.")

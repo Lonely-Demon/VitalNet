@@ -97,10 +97,21 @@ replayed the observed gaps and exercised restricted roles. The
 ## Edge backend cutover
 
 The whole-app candidate uses the frozen hybrid triage path. Reconcile the
-recorded database drift and apply reviewed migrations through phase 58.
-Confirm `edge_contract_ready()` returns true as `anon`, then run the
-staging workflow on `test` with the exact revision SHA. Deploy the Edge
-function and validate it before rebuilding the web frontend in Edge mode.
+recorded database drift (including removing stale `case_records.authenticated_insert`
+and enforcing explicit least-privilege function grants beyond `PUBLIC`, since
+hosted Supabase grants `EXECUTE` to `anon` and `authenticated` by default) and
+apply reviewed migrations through phase 58.
+Run the read-only preflight [edge_preflight.sql](../tools/release/edge_preflight.sql)
+(which verifies phases 57–58, policy/grant hygiene, and `edge_contract_ready()`
+as `anon`, alongside [workflow_preflight.sql](../backend/supabase/workflow_preflight.sql)
+for phase 55–56 referral/workflow prerequisites). Before dispatching
+`.github/workflows/api-edge-function.yml`, confirm GitHub Actions has dedicated
+`staging` and `production` environments plus `EDGE_STAGING_PROJECT_REF`,
+`EDGE_PRODUCTION_PROJECT_REF`, `EDGE_STAGING_ACCESS_TOKEN`,
+`EDGE_PRODUCTION_ACCESS_TOKEN` (and `EDGE_APPROVED_PRODUCTION_SHA` for
+production), then run the staging workflow on `test` with the exact revision SHA.
+Deploy the Edge function and validate it before rebuilding the web frontend in
+Edge mode.
 
 1. On isolated staging, verify real project JWTs, CORS, synthetic submission
    and offline retries, review and referrals, consent handling, and the

@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     supabase_jwt_secret: str                 # HS256 secret — used for local JWT verification
     supabase_service_role_key: str           # Used ONLY for admin/global operations (bypasses RLS)
     groq_api_key: str = ""
-    external_patient_text_enabled: bool = True
+    external_patient_text_enabled: bool = False
     gemini_api_key: str = ""   # Optional; only used in opted-in synthetic development
     gemini_synthetic_dev_enabled: bool = False
     # Sarvam AI (app/services/voice.py) — specialised Indian-language speech-

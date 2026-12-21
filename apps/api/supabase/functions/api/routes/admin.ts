@@ -5,6 +5,7 @@ import { z } from "zod";
 import { requireRole } from "../_shared/auth.ts";
 import { rateLimit } from "../_shared/rateLimit.ts";
 import { getSupabaseAdmin, HttpError } from "../_shared/database.ts";
+import { parseUuid } from "../_shared/cases.ts";
 import { AuditEventType, getClientIp, logPhiAccess } from "../_shared/audit.ts";
 import type { AppEnv } from "../_shared/types.ts";
 
@@ -23,6 +24,9 @@ function validatePassword(password: string): void {
   }
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const facilityUuidSchema = z.string().regex(UUID_RE, "Invalid facility_id UUID");
+
 const ROLE_ENUM = z.enum(["asha_worker", "doctor", "admin", "supervisor"]);
 
 const createUserSchema = z.object({
@@ -30,7 +34,7 @@ const createUserSchema = z.object({
   password: z.string().min(12).max(128),
   full_name: z.string().min(1).max(100),
   role: ROLE_ENUM,
-  facility_id: z.string().nullish(),
+  facility_id: facilityUuidSchema.nullish(),
   asha_id: z.string().max(50).nullish(),
 });
 type CreateUserInput = z.infer<typeof createUserSchema>;
@@ -42,7 +46,7 @@ const bulkCreateUsersSchema = z.object({
 const updateUserSchema = z.object({
   full_name: createUserSchema.shape.full_name.nullish(),
   role: ROLE_ENUM.nullish(),
-  facility_id: z.string().nullish(),
+  facility_id: facilityUuidSchema.nullish(),
   asha_id: z.string().max(50).nullish(),
   is_active: z.boolean().nullish(),
 });
@@ -139,26 +143,48 @@ async function listAccounts(c: Context<AppEnv>) {
   // filter, so intersecting two independent pages would hide valid accounts.
   const rows = (profileRows ?? []) as unknown as ProfileRow[];
   const result = [];
+  let authLookupWarned = false;
   for (let i = 0; i < rows.length; i += 10) {
     const batch = await Promise.all(
       rows.slice(i, i + 10).map(async (profile) => {
-        const { data, error } = await svc.auth.admin.getUserById(profile.id);
-        if (error?.status === 404) return null;
-        if (error || !data.user) throw new HttpError(502, "Unable to retrieve account details.");
-        const au = data.user;
-        const email = au.email ?? null;
-        return {
-          id: au.id,
-          email: managingAdmins && email && /^[=+@\t\r\n-]/.test(email) ? "'" + email : email,
-          full_name: profile.full_name ?? "",
-          role: profile.role,
-          facility_id: profile.facility_id,
-          facility_name: profile.facilities?.name ?? null,
-          ...(managingAdmins ? {} : { asha_id: profile.asha_id }),
-          is_active: profile.is_active,
-          created_at: au.created_at,
-          last_sign_in: au.last_sign_in_at ?? null,
-        };
+        try {
+          const { data, error } = await svc.auth.admin.getUserById(profile.id);
+          if (error?.status === 404) return null;
+          if (error || !data?.user) {
+            throw error ?? new Error("Missing auth user record");
+          }
+          const au = data.user;
+          const email = au.email ?? null;
+          return {
+            id: au.id,
+            email: managingAdmins && email && /^[=+@\t\r\n-]/.test(email) ? "'" + email : email,
+            full_name: profile.full_name ?? "",
+            role: profile.role,
+            facility_id: profile.facility_id,
+            facility_name: profile.facilities?.name ?? null,
+            ...(managingAdmins ? {} : { asha_id: profile.asha_id }),
+            is_active: profile.is_active,
+            created_at: au.created_at,
+            last_sign_in: au.last_sign_in_at ?? null,
+          };
+        } catch (err) {
+          if (!authLookupWarned) {
+            authLookupWarned = true;
+            console.warn("Unable to retrieve auth user metadata for one or more accounts:", err);
+          }
+          return {
+            id: profile.id,
+            email: null,
+            full_name: profile.full_name ?? "",
+            role: profile.role,
+            facility_id: profile.facility_id,
+            facility_name: profile.facilities?.name ?? null,
+            ...(managingAdmins ? {} : { asha_id: profile.asha_id }),
+            is_active: profile.is_active,
+            created_at: profile.created_at,
+            last_sign_in: null,
+          };
+        }
       }),
     );
     result.push(...batch.filter((row) => row !== null));
@@ -237,7 +263,7 @@ async function provisionUser(body: CreateUserInput): Promise<{ id: string; email
 }
 
 const createAdminSchema = createUserSchema.pick({ email: true, password: true, full_name: true }).extend({
-  facility_id: z.string().min(1),
+  facility_id: facilityUuidSchema,
 }).strict();
 async function createAccount(c: Context<AppEnv>) {
   const user = c.get("user");
@@ -301,7 +327,7 @@ admin.post("/api/admin/users/bulk", rateLimit(3, 60), requireRole("admin"), asyn
 });
 
 const updateAdminSchema = updateUserSchema.pick({ full_name: true, is_active: true }).extend({
-  facility_id: z.string().min(1).nullish(),
+  facility_id: facilityUuidSchema.nullish(),
 }).strict();
 
 type AccountAction = "updated" | "deactivated" | "reactivated";
@@ -310,7 +336,7 @@ function changeAccount(action: AccountAction) {
   return async (c: Context<AppEnv>) => {
     const user = c.get("user");
     const managingAdmins = user.resolvedRole === "supervisor";
-    const userId = c.req.param("user_id")!;
+    const userId = parseUuid(c.req.param("user_id")!, "user_id");
     if (userId === user.sub) throw new HttpError(403, "Self-management is prohibited.");
     const svc = getSupabaseAdmin();
     const { data: target, error } = await svc.from("profiles").select("id,role,facility_id,is_active,full_name,asha_id")
@@ -456,7 +482,7 @@ admin.patch(
   requireRole("supervisor"),
   async (c) => {
     const user = c.get("user");
-    const facilityId = c.req.param("facility_id")!;
+    const facilityId = parseUuid(c.req.param("facility_id")!, "facility_id");
     const svc = getSupabaseAdmin();
 
     const { data: current, error: fetchError } = await svc

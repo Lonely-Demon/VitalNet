@@ -11,7 +11,8 @@ DECLARE
   -- meaningful priority yet, and clients cannot set it directly.
   allowed text[] := ARRAY['triage_priority', 'updated_at'];
 BEGIN
-  IF auth.uid() IS DISTINCT FROM OLD.submitted_by THEN
+  IF (auth.uid() IS NULL AND COALESCE(auth.role(), '') <> 'anon')
+     OR auth.uid() IS DISTINCT FROM OLD.submitted_by THEN
     RETURN NEW;
   END IF;
 
