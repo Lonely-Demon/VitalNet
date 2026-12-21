@@ -10,10 +10,20 @@ generation. For full project context, start at the repo root
 python -m venv venv
 source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env.local      # fill in Supabase + Groq credentials
+cp .env.example .env.local      # fill in local Supabase credentials
 python -m uvicorn app.main:app --reload --port 8000
 ```
-Verify at http://localhost:8000/api/health.
+Use a local or isolated synthetic Supabase project with the tracked
+migrations through phase 58. FastAPI calls the anonymous
+`workflow_contract_ready()` and `edge_contract_ready()` readiness RPCs before
+serving traffic without issuing PHI table `SELECT` probes. Check migration
+history, grants and the PostgREST schema cache if startup fails.
+After startup, verify liveness at http://localhost:8000/api/health.
+
+The sample environment uses local briefing and patient summary text.
+Provider credentials are optional for local development. Voice and protocol
+Q&A have separate paths. See [processor evidence](../docs/PROCESSOR_EVIDENCE.md)
+for the restrictions on provider use.
 
 ## Layout
 
@@ -25,7 +35,7 @@ app/
 ├── models/schemas.py     Pydantic request/response contracts
 ├── ml/                   Classifier + feature engineering — see app/ml/README.md
 └── services/             LLM briefing, Web Push, SMS-fallback scaffolding
-scripts/                  Training, export, retraining pipelines
+../tools/training/        Synthetic training and evaluation pipelines
 supabase/migrations/      Version-controlled schema (canonical source)
 tests/                    pytest suite + standalone smoke/integration scripts
 ```
@@ -39,24 +49,23 @@ ruff check .                                          # lint (zero-tolerance in 
 pytest tests/ --ignore=tests/test_e2e.py -v            # offline test suite
 PYTHONPATH=. python tests/test_direct.py               # classifier-only smoke test
 python tests/test_e2e.py                               # full integration (needs live server)
-python scripts/train_classifier.py                     # regenerate the ML model (see below)
 ```
 
-## The ML model is trained and committed, not built at deploy time
+## Frozen classifier and training tooling
 
-Only regenerate it if you change `app/ml/clinical_features.py` or
-`scripts/train_classifier.py`:
-```bash
-pip install -r requirements-train.txt
-python scripts/train_classifier.py
-```
-This single command is the source of truth for the backend `.pkl`, the
-frontend's `triage_trees.json`/`features_config.json`, and the golden-vector
-test fixtures — regenerate them together, never independently. See
-`app/ml/README.md`, `app/ml/MODEL_CARD.md`, and `../docs/DECISIONS.md`
-§§2-3, §12.
+The release loads a committed model. For routine development use the
+existing bundle and the offline tests. An authorized synthetic training
+run starts at [tools/training/train_classifier.py](../tools/training/train_classifier.py)
+with built clinical-core and the training requirements. It produces coupled
+backend, browser and conformance artifacts. See the
+[model card](app/ml/MODEL_CARD.md) and [clinical review](../docs/CLINICAL_REVIEW.md)
+for change control.
 
 ## Deployment
 
-Pre-configured for Railway (`Procfile`, `railway.toml`, `runtime.txt`). See
-the root README's Deployment section for required environment variables.
+The repository includes Railway configuration. Render hosts the recorded
+preproduction FastAPI service. Use the
+[deployment runbook](../docs/DEPLOYMENT_RUNBOOK.md) for environment settings
+and the [preproduction evidence](../docs/PREPRODUCTION_EVIDENCE.md) for the
+migration gate. The disposable recovery rehearsal passes locally. The
+preproduction inspection still shows prerequisites to reconcile.

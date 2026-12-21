@@ -2,10 +2,8 @@
 // request (DSR) lifecycle (docs/COMPLIANCE_DPDP.md). Admin-mediated
 // because the patient is not a VitalNet user — there's no login for a
 // patient to request their own export, so a facility admin acts on a
-// verified in-person/offline request. Uses getSupabaseAdmin() throughout
-// (service-role), same as the Python original's supabase_admin usage —
-// this is a legitimate admin-only exception, not a narrow-aggregate one
-// (see _shared/database.ts's header).
+// verified in-person/offline request. Admin reads use the service role with explicit scope
+// checks. All erasures run under the caller token in one database transaction.
 import { Hono } from "hono";
 import { type AuthedUser, requireRole } from "../_shared/auth.ts";
 import { rateLimit } from "../_shared/rateLimit.ts";
@@ -18,8 +16,7 @@ import type { AppEnv } from "../_shared/types.ts";
 
 export const dsr = new Hono<AppEnv>();
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const REDACTED = "[REDACTED — see docs/COMPLIANCE_DPDP.md]";
+const REDACTED = "[REDACTED — DSR ERASURE]";
 
 // Direct-identifier / free-text fields on case_records that plausibly carry
 // patient-identifying content. Vitals, symptom codes, triage outputs, and
@@ -109,69 +106,19 @@ dsr.get("/api/admin/cases/:case_id/export", rateLimit(10, 60), requireRole("admi
   });
 });
 
-/**
- * Anonymises rather than hard-deletes: identifying free-text fields on
- * case_records, briefing JSONB narrative fields, and referrals (reason + sbar_draft)
- * are replaced with a redaction marker, and the case is soft-deleted if not already.
- * Associated records in case_attachments and client_events are purged.
- */
-async function eraseCaseRow(
+// The database authorizes and locks the case before touching related rows.
+// Never retry an RPC rejection as privileged individual table updates.
+export async function eraseCaseRow(
   caseUuid: string,
-  caseRecord: CaseRecord,
-  dbClient?: SupabaseClient,
-): Promise<void> {
-  const client = dbClient ?? getSupabaseAdmin();
-
-  // BUG-29, BUG-30: Atomic transaction via fn_erase_case_pii RPC
-  try {
-    const { error: rpcErr } = await client.rpc("fn_erase_case_pii", { p_case_id: caseUuid });
-    if (!rpcErr) {
-      return;
-    }
-    console.warn("fn_erase_case_pii RPC error, falling back to table update:", rpcErr);
-  } catch (e) {
-    console.warn("fn_erase_case_pii RPC threw, falling back to table update:", e);
+  client: SupabaseClient,
+): Promise<"erased" | "already_revoked"> {
+  const { data, error } = await client.rpc("fn_erase_case_pii", { p_case_id: caseUuid });
+  if (error?.code === "42501") throw new HttpError(403, "Erasure denied");
+  if (error?.code === "P0002") throw new HttpError(404, "Case not found");
+  if (error || data?.case_id !== caseUuid || (data.status !== "erased" && data.status !== "already_revoked")) {
+    throw new HttpError(502, "Case erasure could not be confirmed");
   }
-
-  const admin = getSupabaseAdmin();
-  const updateBody: Record<string, unknown> = {};
-  for (const field of ERASABLE_CASE_FIELDS) updateBody[field] = REDACTED;
-  if (caseRecord.deleted_at === null) {
-    updateBody.deleted_at = new Date().toISOString();
-  }
-
-  // ADR §55: Narrative scrubbing inside briefing JSONB
-  const briefing = caseRecord.briefing as Record<string, unknown> | null;
-  if (briefing && typeof briefing === "object") {
-    updateBody.briefing = {
-      triage_level: briefing.triage_level,
-      primary_risk_driver: REDACTED,
-      differential_diagnoses: [REDACTED],
-      red_flags: [REDACTED],
-      recommended_immediate_actions: briefing.recommended_immediate_actions,
-      recommended_tests: briefing.recommended_tests,
-      uncertainty_flags: REDACTED,
-      disclaimer: briefing.disclaimer,
-      llm_status: "redacted_dsr",
-      needs_review: false,
-    };
-  }
-
-  const { error: caseError } = await admin.from("case_records").update(updateBody).eq("id", caseUuid);
-  if (caseError) throw caseError;
-
-  const { error: referralError } = await admin.from("referrals").update({
-    reason: REDACTED,
-    sbar_draft: REDACTED,
-  }).eq("case_id", caseUuid);
-  if (referralError) throw referralError;
-
-  await admin.from("case_attachments").delete().eq("case_id", caseUuid);
-
-  const clientId = caseRecord.client_id as string | undefined;
-  if (clientId) {
-    await admin.from("client_events").delete().eq("event_id", clientId);
-  }
+  return data.status;
 }
 
 dsr.post("/api/admin/cases/:case_id/erase", rateLimit(10, 60), requireRole("admin", "super_admin"), async (c) => {
@@ -181,7 +128,10 @@ dsr.post("/api/admin/cases/:case_id/erase", rateLimit(10, 60), requireRole("admi
   const caseRecord = await fetchCaseOr404(caseUuid);
   authorizeDsrAccess(user, caseRecord);
   const db = getSupabaseForUser(user.token);
-  await eraseCaseRow(caseUuid, caseRecord, db);
+  const eraseStatus = await eraseCaseRow(caseUuid, db);
+  if (eraseStatus === "already_revoked") {
+    return c.json({ status: "already_revoked", case_id: caseUuid });
+  }
 
   await logPhiAccess({
     eventType: AuditEventType.PHI_ERASURE,
@@ -211,13 +161,15 @@ dsr.post("/api/admin/cases/purge-expired", rateLimit(6, 60), requireRole("admin"
     .from("case_records")
     .select("id, facility_id, deleted_at")
     .lt("created_at", threshold)
-    .neq("patient_name", REDACTED);
+    .neq("patient_name", REDACTED)
+    .order("created_at", { ascending: true })
+    .limit(200);
 
   // VN-53-05: Only super_admin scans globally; facility-scoped admin sweeps own
   // facility; a facility-less admin fails closed with zero candidates.
   if (user.resolvedRole !== "super_admin") {
     if (!user.resolvedFacilityId) {
-      return c.json({ enabled: true, checked: 0, purged: 0 });
+      return c.json({ enabled: true, checked: 0, purged: 0, purged_ids: [], failed: [] });
     }
     query = query.eq("facility_id", user.resolvedFacilityId);
   }
@@ -227,22 +179,36 @@ dsr.post("/api/admin/cases/purge-expired", rateLimit(6, 60), requireRole("admin"
 
   const db = getSupabaseForUser(user.token);
   const purged: string[] = [];
+  const failed: Array<{ id: string; detail: string }> = [];
   for (const row of (candidates ?? []) as CaseRecord[]) {
-    await eraseCaseRow(row.id, row, db);
-    await logPhiAccess({
-      eventType: AuditEventType.PHI_ERASURE,
-      userId: user.sub ?? "unknown",
-      userRole: user.resolvedRole,
-      resourceType: "case_records",
-      resourceId: row.id,
-      facilityId: row.facility_id,
-      ipAddress: getClientIp(c),
-      details: { reason: "retention_policy_purge", redacted_fields: ERASABLE_CASE_FIELDS },
-    });
-    purged.push(row.id);
+    try {
+      if (await eraseCaseRow(row.id, db) === "already_revoked") continue;
+      await logPhiAccess({
+        eventType: AuditEventType.PHI_ERASURE,
+        userId: user.sub ?? "unknown",
+        userRole: user.resolvedRole,
+        resourceType: "case_records",
+        resourceId: row.id,
+        facilityId: row.facility_id,
+        ipAddress: getClientIp(c),
+        details: { reason: "retention_policy_purge", redacted_fields: ERASABLE_CASE_FIELDS },
+      });
+      purged.push(row.id);
+    } catch (err) {
+      failed.push({
+        id: row.id,
+        detail: err instanceof HttpError ? err.message : "Erasure failed",
+      });
+    }
   }
 
-  return c.json({ enabled: true, checked: (candidates ?? []).length, purged: purged.length });
+  return c.json({
+    enabled: true,
+    checked: (candidates ?? []).length,
+    purged: purged.length,
+    purged_ids: purged,
+    failed,
+  });
 });
 
 // ── Offline Consent Revocation Tombstone (ADR §55) ─────────────────────────────
@@ -253,57 +219,60 @@ dsr.post(
   requireRole("admin", "doctor", "asha_worker", "super_admin"),
   async (c) => {
     const user = c.get("user");
-    const clientId = c.req.param("client_id")!;
+    const clientId = parseUuid(c.req.param("client_id")!, "client_id");
     const db = getSupabaseForUser(user.token);
 
-    let { data: caseRecord } = await db
-      .from("case_records")
-      .select("*")
-      .eq("client_id", clientId)
-      .maybeSingle();
-
-    if (!caseRecord && UUID_RE.test(clientId)) {
-      const { data: byId } = await db
+    const findCase = async (column: "client_id" | "id") => {
+      const { data, error } = await db
         .from("case_records")
-        .select("*")
-        .eq("id", clientId)
+        .select("id, submitted_by, facility_id")
+        .eq(column, clientId)
         .maybeSingle();
-      caseRecord = byId;
-    }
+      if (error) throw new HttpError(502, "Consent revocation lookup failed");
+      return data;
+    };
+    const authorizeConsentRevocation = (row: { submitted_by: string | null; facility_id: string | null }) => {
+      if (user.resolvedRole === "asha_worker") {
+        if (row.submitted_by !== user.sub) {
+          throw new HttpError(403, "Not authorized to revoke consent for this case");
+        }
+        if (row.facility_id && row.facility_id !== user.resolvedFacilityId) {
+          throw new HttpError(403, "Not authorized to access cases outside your facility");
+        }
+      } else if (user.resolvedRole === "doctor" || user.resolvedRole === "admin") {
+        if (!user.resolvedFacilityId || row.facility_id !== user.resolvedFacilityId) {
+          throw new HttpError(403, "Not authorized to access cases outside your facility");
+        }
+      }
+    };
 
-    if (!caseRecord) {
+    const clientMatch = await findCase("client_id");
+    let row = clientMatch;
+    if (!row) {
+      row = await findCase("id");
+    } else {
+      try {
+        authorizeConsentRevocation(row);
+      } catch {
+        const idMatch = await findCase("id");
+        if (idMatch) {
+          try {
+            authorizeConsentRevocation(idMatch);
+            row = idMatch;
+          } catch {
+            // Keep original clientMatch so authorization error matches primary lookup.
+          }
+        }
+      }
+    }
+    if (!row) {
       throw new HttpError(404, "Case not found for revocation");
     }
 
-    const row = caseRecord as CaseRecord;
-    if (user.resolvedRole === "asha_worker") {
-      if (row.submitted_by !== user.sub) {
-        throw new HttpError(403, "Not authorized to revoke consent for this case");
-      }
-      if (user.resolvedFacilityId && row.facility_id && row.facility_id !== user.resolvedFacilityId) {
-        throw new HttpError(403, "Not authorized to access cases outside your facility");
-      }
-    } else if (user.resolvedRole === "doctor" || user.resolvedRole === "admin") {
-      if (!user.resolvedFacilityId || row.facility_id !== user.resolvedFacilityId) {
-        throw new HttpError(403, "Not authorized to access cases outside your facility");
-      }
-    }
+    authorizeConsentRevocation(row);
 
-    if (row.deleted_at !== null && row.patient_name === REDACTED) {
+    if (await eraseCaseRow(row.id, db) === "already_revoked") {
       return c.json({ status: "already_revoked", client_id: clientId, case_id: row.id });
-    }
-
-    try {
-      const { data: rpcRes, error: rpcErr } = await db.rpc("fn_erase_case_pii", { p_case_id: row.id });
-      if (rpcErr) {
-        throw rpcErr;
-      }
-      if (rpcRes && typeof rpcRes === "object" && (rpcRes as Record<string, unknown>).status === "already_revoked") {
-        return c.json({ status: "already_revoked", client_id: clientId, case_id: row.id });
-      }
-    } catch (e) {
-      console.warn("fn_erase_case_pii RPC call failed, falling back to eraseCaseRow:", e);
-      await eraseCaseRow(row.id, row, db);
     }
 
     await logPhiAccess({

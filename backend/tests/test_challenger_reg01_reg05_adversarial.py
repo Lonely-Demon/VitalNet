@@ -306,21 +306,16 @@ class TestDatabaseConstraintAndPriorityMapping:
         with open(REPO_ROOT / "apps/api/supabase/functions/api/routes/cases.ts", "r", encoding="utf-8") as f:
             ts_code = f.read()
 
-        not_null_fields = [
-            "submitted_by",
-            "facility_id",
-            "patient_name",
-            "patient_location",
-            "complaint_duration",
-            "triage_priority",
-        ]
-        for field in not_null_fields:
-            assert f"{field}:" in ts_code, f"Missing NOT NULL field in TypeScript: {field}"
+        stub = ts_code.split("const stubRecord = {", 1)[1].split("\n  };", 1)[0]
+        for field in ("submitted_by", "facility_id", "patient_name", "patient_location", "complaint_duration"):
+            assert f"{field}:" in stub, f"Missing SMS stub field: {field}"
 
-        # Check onConflict: "client_id", ignoreDuplicates: true
-        assert 'onConflict: "client_id"' in ts_code
-        assert "ignoreDuplicates: true" in ts_code
+        assert 'onConflict: "client_id", ignoreDuplicates: true' in ts_code
+        assert "triage_level: triageLevel" in stub
+        assert "triage_priority" not in stub, "PostgreSQL generates priority from the submitted tier"
 
-        # Check priority mapping in TypeScript
-        # const triagePriority = triageLevel === "EMERGENCY" ? 0 : triageLevel === "URGENT" ? 1 : 2;
-        assert 'triageLevel === "EMERGENCY" ? 0 : triageLevel === "URGENT" ? 1 : 2' in ts_code
+        schema = (REPO_ROOT / "backend/supabase/schema_snapshot.sql").read_text(encoding="utf-8")
+        generated = schema.split("triage_priority integer GENERATED ALWAYS AS (", 1)[1].split("END) STORED", 1)[0]
+        assert "CASE triage_level" in generated
+        for priority, level in enumerate(("EMERGENCY", "URGENT", "ROUTINE")):
+            assert f"WHEN '{level}'::text THEN {priority}" in generated

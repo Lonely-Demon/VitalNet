@@ -48,7 +48,8 @@ independently verified — never a silent merge).
 3. Run the relevant verification before opening the PR (see
    `docs/TESTING_STRATEGY.md` for the full list) — at minimum:
    ```bash
-   cd backend && ruff check . && pytest tests/ --ignore=tests/test_e2e.py -v
+   (cd backend && ruff check . && pytest tests/ --ignore=tests/test_e2e.py -v)
+   pnpm --filter @vitalnet/clinical-core build
    pnpm --filter @vitalnet/clinical-core test
    pnpm --filter @vitalnet/web run build
    ```
@@ -56,18 +57,18 @@ independently verified — never a silent merge).
    — see AGENTS.md's "Keeping documentation current" section. A PR that
    changes behavior without touching the doc that describes that behavior
    should be treated as incomplete, not "docs as a follow-up."
-5. Push and open a PR against `dev`. CI runs lint (backend), the pytest
-   suite, a frontend build, and CodeQL analysis automatically.
+5. Push and open a PR against `dev`. Tracked CI runs backend lint/tests,
+   clinical-core and web checks, accessibility scans, and path-scoped
+   workflow checks. This checkout has no CodeQL workflow; check GitHub
+   repository settings for any externally configured default CodeQL scan.
 6. Once CI is green and (if applicable) reviewed, squash-merge.
 
 ### A note on CI and PR base branches
 
-`pull_request`-triggered GitHub Actions workflows run using the workflow
-file **from the base branch**, not the PR's head branch — this is a
-GitHub security feature (a PR can't silently rewrite the CI that gates it).
-Practically: if you change `.github/workflows/ci.yml` itself, that change
-only takes effect for *future* PRs once it's merged into the base branch —
-your own PR will still run against the *old* workflow file.
+`pull_request` checks normally run on GitHub's PR merge ref. Check the exact
+event and SHA in each run when reviewing a workflow change.
+`pull_request_target` uses the base branch context, and scheduled runs use
+the default branch. See GitHub's [workflow event reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request).
 
 ## Commit message conventions
 
@@ -91,21 +92,15 @@ before pushing if you iterated a lot.
 - **`test-backend`** / **pytest suite** — the offline test suite
   (`tests/ --ignore=tests/test_e2e.py`) must pass. This includes the ML
   safety-property tests, admin-route authorization sweep, and the
-  online/offline feature-parity check.
+  backend feature and referral contract regression tests.
 - **`build-frontend-pr`** — the clinical-core build/tests and `pnpm --filter @vitalnet/web run build` must succeed.
-- **CodeQL** (`Analyze (python)`, `Analyze (javascript-typescript)`,
-  `Analyze (actions)`) — flags new security findings introduced by the
-  diff. If you get a finding on code you're confident is safe/intentional
-  (e.g. audit-log logging, a synthetic-data-only test print), suppress it
-  inline with `# codeql[query-id]` on the **exact flagged line** (not the
-  legacy `lgtm[query-id]` syntax — GitHub's current CodeQL doesn't honor
-  that one; see `docs/DECISIONS.md` §13) with a comment explaining why,
-  rather than silencing it silently.
-
-CodeQL comparing against a stale/divergent base branch can flag
-already-reviewed code as "new" — if you see a large batch of alerts on code
-you recognize as pre-existing and already-accepted, check whether the PR's
-base branch is actually up to date before assuming something regressed.
+- Path-scoped jobs cover Edge tests and dependency auditing, migration replay
+  and the training pipeline smoke test. See [the testing strategy](docs/TESTING_STRATEGY.md).
+- If GitHub repository settings enable default CodeQL analysis, its alerts
+  are an external check and may require inline `# codeql[query-id]`
+  suppressions on the exact flagged line (see `docs/DECISIONS.md` §13).
+  Tracked workflow files do not currently configure CodeQL, so do not rely
+  on it as a repository CI gate without confirming the external setup.
 
 ## Adding a database migration
 

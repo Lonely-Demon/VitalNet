@@ -11,8 +11,8 @@
 # function backend) — see apps/api/README.md for that.
 #
 # Usage: ./setup.sh
-# Requires: bash, python3 (3.11+), node/npm (v20+), pnpm (v10+ — this repo
-# is a pnpm workspace; `corepack enable` ships pnpm with Node 16.9+).
+# Requires: bash, python3 (3.11+), Node 24 LTS, pnpm 9.15.9 (Corepack
+# reads the exact packageManager version from package.json).
 # On Windows, run this from WSL or Git Bash — a native PowerShell port is
 # not provided.
 
@@ -90,7 +90,7 @@ if [ ! -f .env.local ]; then
   prompt_env_var .env.local SUPABASE_ANON_KEY "Supabase anon/public key" true
   prompt_env_var .env.local SUPABASE_JWT_SECRET "Supabase JWT secret (Project Settings > API > JWT Settings)" true
   prompt_env_var .env.local SUPABASE_SERVICE_ROLE_KEY "Supabase service_role key (admin-only operations)" true
-  prompt_env_var .env.local GROQ_API_KEY "Groq API key — required, primary LLM + voice transcription tier" true
+  prompt_env_var .env.local GROQ_API_KEY "Groq API key — optional, voice transcription and external text features" true
   echo ""
   echo "  Optional (all safe to skip and add later — see backend/.env.example):"
   prompt_env_var .env.local GEMINI_API_KEY "Gemini API key — optional LLM fallback tiers 3/4" true
@@ -108,7 +108,8 @@ say "Setting up apps/web (pnpm workspace)"
 # From the repo root, not `cd apps/web && npm install` — apps/web depends on
 # @vitalnet/clinical-core via a workspace:* pnpm protocol that plain npm
 # cannot resolve.
-pnpm install --filter @vitalnet/web... --silent
+pnpm install --frozen-lockfile --ignore-scripts --silent
+pnpm --filter @vitalnet/clinical-core run build
 
 cd apps/web
 if [ ! -f .env.local ]; then

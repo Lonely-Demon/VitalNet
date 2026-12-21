@@ -49,6 +49,7 @@ export default function BriefingCard({ caseData, onReviewed }) {
   const [facilities, setFacilities] = useState(null)   // null = not yet loaded
   const [facilitiesError, setFacilitiesError] = useState(null)
   const [referralFacilityId, setReferralFacilityId] = useState('')
+  const [confirmFullCapacity, setConfirmFullCapacity] = useState(false)
   const [referralReason, setReferralReason] = useState('')
   const [referralUrgency, setReferralUrgency] = useState(overrideState.triage || caseData.triage_level)
   const [referring, setReferring] = useState(false)
@@ -133,6 +134,8 @@ export default function BriefingCard({ caseData, onReviewed }) {
 
   const handleOpenReferral = async () => {
     setShowReferral(true)
+    setConfirmFullCapacity(false)
+    setFacilitiesError(null)
     if (facilities === null) {
       try {
         const data = await listActiveFacilities()
@@ -146,14 +149,18 @@ export default function BriefingCard({ caseData, onReviewed }) {
 
   const handleCreateReferral = async () => {
     if (!referralFacilityId || !referralReason.trim()) return
+    const selectedFacility = facilities?.find((f) => f.id === referralFacilityId)
+    if (!selectedFacility || (selectedFacility.capacity_status === 'full' && !confirmFullCapacity)) return
     setReferring(true)
     try {
       const created = await createReferral(caseData.id, {
         receiving_facility_id: referralFacilityId,
         reason: referralReason.trim(),
         urgency: referralUrgency,
+        capacity_status_seen: selectedFacility.capacity_status || 'limited',
+        confirm_full_capacity: selectedFacility.capacity_status === 'full' && confirmFullCapacity,
       })
-      const target = facilities?.find((f) => f.id === referralFacilityId)
+      const target = selectedFacility
       setReferred({
         facilityName: target?.name || 'the receiving facility',
         sbarDraft: created.sbar_draft || null,
@@ -161,8 +168,25 @@ export default function BriefingCard({ caseData, onReviewed }) {
       })
       setShowReferral(false)
     } catch (e) {
-      console.error("Referral failed", e)
-      setFacilitiesError(e.message)
+      if (e.status === 409 && /capacity|inactive|facility is full/i.test(e.message)) {
+        setConfirmFullCapacity(false)
+        try {
+          const latest = await listActiveFacilities()
+          setFacilities(latest)
+          const fresh = latest.find((f) => f.id === referralFacilityId)
+          if (fresh) setFacilitiesError(`Capacity changed. Current status: ${fresh.capacity_status || 'limited'}. Review and confirm again.`)
+          else {
+            setReferralFacilityId('')
+            setFacilitiesError('Destination unavailable. Choose another facility.')
+          }
+        } catch {
+          setFacilities(null)
+          setReferralFacilityId('')
+          setFacilitiesError('Could not refresh capacity. Retry before referring.')
+        }
+      } else {
+        setFacilitiesError(e.message)
+      }
     } finally {
       setReferring(false)
     }
@@ -526,14 +550,17 @@ export default function BriefingCard({ caseData, onReviewed }) {
                 </legend>
                 {facilitiesError && <p className="text-xs text-emergency">{facilitiesError}</p>}
                 {facilities === null ? (
-                  <p className="text-xs text-text3">Loading facilities…</p>
+                  facilitiesError
+                    ? <button type="button" onClick={handleOpenReferral}>Retry loading facilities</button>
+                    : <p className="text-xs text-text3">Loading facilities…</p>
                 ) : (
                   <select
                     value={referralFacilityId}
-                    onChange={(e) => setReferralFacilityId(e.target.value)}
+                    onChange={(e) => { setReferralFacilityId(e.target.value); setConfirmFullCapacity(false); setFacilitiesError(null) }}
                     aria-label="Receiving facility"
                     className="w-full border border-surface3 rounded-md px-3 py-2 text-sm bg-surface"
                   >
+                    {!referralFacilityId && <option value="" disabled>Choose a facility</option>}
                     {facilities.map((f) => (
                       <option key={f.id} value={f.id}>
                         {f.name}{f.district ? ` — ${f.district}` : ''}
@@ -542,6 +569,12 @@ export default function BriefingCard({ caseData, onReviewed }) {
                       </option>
                     ))}
                   </select>
+                )}
+                {facilities?.find((f) => f.id === referralFacilityId)?.capacity_status === 'full' && (
+                  <label className="flex items-start gap-2 rounded-md border border-urgent/40 bg-urgent/5 p-2 text-xs text-text2">
+                    <input type="checkbox" checked={confirmFullCapacity} onChange={(e) => setConfirmFullCapacity(e.target.checked)} />
+                    <span>This facility reports full capacity. Confirm that you still want to send this referral.</span>
+                  </label>
                 )}
                 <select
                   value={referralUrgency}
@@ -563,7 +596,7 @@ export default function BriefingCard({ caseData, onReviewed }) {
                 <div className="flex gap-2">
                   <button
                     onClick={handleCreateReferral}
-                    disabled={referring || !referralFacilityId || !referralReason.trim()}
+                    disabled={referring || !referralFacilityId || !referralReason.trim() || (facilities?.find((f) => f.id === referralFacilityId)?.capacity_status === 'full' && !confirmFullCapacity)}
                     className="flex-1 bg-forest text-white py-2 rounded-pill text-sm font-medium disabled:opacity-50 cursor-pointer"
                   >
                     {referring ? 'Referring…' : 'Confirm referral'}

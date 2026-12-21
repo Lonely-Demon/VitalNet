@@ -64,13 +64,12 @@ import the same `triage()` function from the same npm package.
   the committed `apps/web/tests/fixtures/*` golden vectors against
   `buildFeatureMap()` / `evaluateTrees()`.
 - `test/cli.test.ts` — exercises `cli.mjs` as a real subprocess.
-- `test/conformance/hybrid.conformance.test.ts` — the migration conformance
-  gate: replays 10,000 synthetic patients through `triage()` in `hybrid`
-  mode and asserts agreement with the current model-primary contract; it also
-  generates an informational `rules_first` versus current-production delta
-  report. Regenerate the patient set with
-  `python tools/training/export_conformance_patients.py`; see
-  `test/conformance/report.md` for the latest run's results.
+- `test/conformance/hybrid.conformance.test.ts` replays the committed
+  2,000-case synthetic fixture in `hybrid` mode against its stored labels
+  and reports the `rules_first` delta. The separately generated 10,000-case
+  study is historical. See the [replay report](test/conformance/report.md)
+  and [cohort provenance](../../docs/evaluation/CONFORMANCE_PROVENANCE.md).
+  These fixtures test software behavior. Clinical review remains open.
 
 ## Regenerating training artifacts
 

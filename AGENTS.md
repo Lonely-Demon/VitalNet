@@ -34,22 +34,20 @@ doing anything useful. In order:
 
 **Mid-migration** (`docs/DECISIONS.md` §33) — read this before assuming which
 backend a task touches:
-- **`backend/`** — the LEGACY backend, Python 3.13 + FastAPI + Supabase +
-  Groq/Gemini LLMs + scikit-learn. **Still serves 100% of production
-  traffic.** Deployable until `apps/api` is cut over; do not delete it or
-  its CI/keepalive workflow without explicit instruction.
-- **`packages/clinical-core/`** — the single source of clinical truth
-  (TypeScript): Zod schema, rules engine, feature engineering, offline tree
-  evaluator. Used by both `apps/web` (browser) and `apps/api` (server) —
-  there is no longer a hand-mirrored copy anywhere.
-- **`apps/web/`** — the frontend (React 19, Vite, Tailwind v4, JS/JSX, no
-  TypeScript, react-i18next, PWA). Imports `@vitalnet/clinical-core`
-  directly. Talks to `backend/` (legacy, live) today — `apps/web/src/api/
-  base.js`'s `ENDPOINT_BACKEND` map decides per-endpoint, and every entry is
-  currently `'legacy'`.
-- **`apps/api/`** — the NEW backend (Deno + Hono, one Supabase Edge
-  Function), running clinical-core in rules-first mode. **Not yet live** —
-  builds and tests green in CI, but receives no production traffic.
+- **`backend/`** — the live FastAPI runtime (Python 3.13, Supabase,
+  scikit-learn). Retain its CI and keep-alive workflow while it serves traffic.
+- **`packages/clinical-core/`** — the shared TypeScript schema, rules engine,
+  feature engineering and offline tree evaluator used by the web app, Edge
+  API and training pipeline. The legacy FastAPI evaluator stays independently
+  covered during this migration.
+- **`apps/web/`** — the React 19, Vite, Tailwind and react-i18next PWA.
+  `apps/web/src/api/base.js` resolves each endpoint. It sends health, outbreak
+  signals and facility listing to Edge when `VITE_EDGE_API_BASE_URL` is set.
+  FastAPI handles the other endpoints and all requests if the Edge URL is unset.
+- **`apps/api/`** — the Deno and Hono backend in one Supabase Edge Function,
+  running clinical-core in hybrid mode (with rules-first kept disabled by
+  default until clinical review). The production cutover and deployed
+  authentication/push acceptance remain open.
 - **`tools/training/`** — the Python ML training pipeline. Generates
   synthetic patients and pipes them through `packages/clinical-core` (via a
   subprocess CLI) for labels and features; Python only does sklearn
@@ -67,7 +65,7 @@ already shipped: **`dev`** (active development — work here), **`main`** (perio
 
 - **Do your work on `dev`** (or a short-lived feature branch merged into `dev` via PR). Do not develop directly on `main`.
 - Both `main` and `dev` have branch protection rejecting plain merge commits via the GitHub API/UI — PRs merge via **squash or rebase only**. GitHub auto-deletes the head branch on merge.
-- `pull_request`-triggered CI workflows run using the workflow file from the **base** branch, not the PR's head branch (a GitHub security feature) — a CI config change in a PR only takes effect for *future* PRs once merged into the base branch itself.
+- `pull_request` workflows run against the PR merge ref by default and can exercise workflow changes in the PR. `pull_request_target` runs in the base branch context. Keep privileged workflow triggers away from untrusted PR code.
 - `.github/dependabot.yml` targets `dev`.
 - If `main` needs to catch up to `dev` (e.g. because Dependabot/security scanning watches the configured default branch): merge `dev` into `main` favoring `dev`'s content, push to a branch, open a PR, squash-merge — do not re-do work independently on `main`.
 
@@ -110,10 +108,10 @@ Always operate within a virtual environment (`python -m venv venv && source venv
 - **Linting**: `cd backend && ruff check .`
 - **Formatting**: `cd backend && ruff format .`
 - **Regenerate ML Models**: `pnpm --filter @vitalnet/clinical-core build && cd tools/training && pip install -r ../../backend/requirements-train.txt && python train_classifier.py`
-  (regenerates `app/ml/models/triage_classifier.pkl` (backend), `apps/web/public/models/triage_trees.json` + `features_config.json` (offline, pure-JS — no ONNX runtime), and the golden-vector fixtures from ONE training run so online/offline triage can never disagree. Labels and features both come from `packages/clinical-core` via a subprocess CLI — there is no Python copy left to mirror.)
+  (regenerates `app/ml/models/triage_classifier.pkl` (backend), `apps/web/public/models/triage_trees.json` + `features_config.json` (offline, pure-JS — no ONNX runtime), and the golden-vector fixtures from ONE training run so online/offline triage can never disagree. Labels and features both come from `packages/clinical-core` via a subprocess CLI. The legacy evaluator remains separate and has its own compatibility tests.)
 
 ### apps/web (React/Vite — pnpm workspace)
-- **Install Dependencies**: `pnpm install --filter @vitalnet/web...` (from repo root — resolves the `@vitalnet/clinical-core` workspace dependency; plain `npm install` inside `apps/web` will not)
+- **Install Dependencies**: Use Node 24 with pnpm 9.15.9 and run `pnpm install --frozen-lockfile` from the repository root.
 - **Run Dev Server**: `pnpm --filter @vitalnet/web dev`
 - **Build for Production**: `pnpm --filter @vitalnet/web run build`
 - **Preview Build**: `pnpm --filter @vitalnet/web preview`
@@ -156,7 +154,7 @@ Full philosophy and coverage map: **[docs/TESTING_STRATEGY.md](./docs/TESTING_ST
   cd apps/api/supabase/functions/api && deno test --allow-net --allow-env
   ```
 - **apps/web build**: `pnpm --filter @vitalnet/web run build` — catches import errors and lets you inspect bundle-size regressions.
-- **Playwright E2E**: `cd apps/web && npx playwright test tests/offline.spec.js` — needs a running dev server + seeded users.
+- **Playwright E2E**: Run `pnpm --filter @vitalnet/clinical-core build` from the root, then `pnpm --dir apps/web exec playwright test`. Default configuration starts Vite and uses synthetic fixtures. See [testing strategy](docs/TESTING_STRATEGY.md) for optional hosted acceptance.
 - **Training pipeline smoke test** (fast, CI-enforced — does NOT run a real 36k-patient training run):
   ```bash
   cd tools/training && python smoke_test.py
@@ -184,7 +182,7 @@ Full philosophy and coverage map: **[docs/TESTING_STRATEGY.md](./docs/TESTING_ST
   - Log errors clearly server-side; never put exception text or PII in an HTTP response body (see `docs/SECURITY.md`).
 - **New route checklist**: bounded Pydantic request model → `require_role(...)` dependency → `@limiter.limit(...)` → row-level authorization if the resource is per-user/per-facility (mirror `_authorize_case_row_access()`'s pattern) → `log_phi_access(...)` if it touches patient data → add it to `docs/API_REFERENCE.md` in the same change.
 - **Machine Learning Constraints**:
-  - **CRITICAL**: `scikit-learn` is pinned to an *exact* version (`==1.9.0`) in `requirements.txt`, not `>=`. A trained `.pkl` only reliably unpickles with the scikit-learn version that trained it — a prior unpinned `>=` constraint let a newer scikit-learn install that broke loading the committed model with `ModuleNotFoundError: No module named '_loss'`, a live startup-crashing bug. If you bump the scikit-learn version, you MUST re-run `tools/training/train_classifier.py` and commit the regenerated `.pkl`/`.onnx`/`features_config.json` in the same change.
+  - **CRITICAL**: `scikit-learn` is pinned to an *exact* version (`==1.9.0`) in `requirements.txt`, not `>=`. A trained `.pkl` only reliably unpickles with the scikit-learn version that trained it — a prior unpinned `>=` constraint let a newer scikit-learn install that broke loading the committed model with `ModuleNotFoundError: No module named '_loss'`, a live startup-crashing bug. The managed model freeze covers dependency changes that force artifact regeneration. Follow the clinical review and validation protocol for a separately reviewed model migration.
   - `shap==0.51.0` is also pinned — do not downgrade to 0.46.0 (source build fails on Windows+Python 3.13) or upgrade past 0.51.x without re-verifying the SHAP round-trip on `triage_classifier.pkl`.
   - Never hand-edit `backend/app/ml/models/*.pkl` directly. Use `cd tools/training && python train_classifier.py` (after `pnpm --filter @vitalnet/clinical-core build`) to regenerate — it is the single source of truth for the backend `.pkl` and the frontend `triage_trees.json`/`features_config.json` (offline triage runs in pure JS via `packages/clinical-core/src/treeEvaluator.ts`; there is no onnxruntime dependency). See `backend/app/ml/README.md`, `backend/app/ml/MODEL_CARD.md`, and `docs/DECISIONS.md` §33.
   - Labels and features are no longer computed by a second Python implementation — `tools/training/train_classifier.py` pipes synthetic patients through `packages/clinical-core/cli.mjs`. If you change `packages/clinical-core/src/rules/` or `features.ts`, that's the entire update path; there's nothing to hand-mirror in Python.
@@ -356,11 +354,19 @@ history:
    `_TIER_ACTIONS`), never string-interpolate untrusted patient text.
 4. **ML model integrity**: SHA-256 corruption check + optional HMAC tamper
    verification via `VITALNET_MODEL_SIGNING_KEY` before unpickling.
-5. **Shared-tablet outbox encryption**: session-bound `sessionStorage` AES-GCM
-   keys, wiped on logout. Deterministic PBKDF2 keys cause cross-user auth-tag
-   failures.
+5. **Shared-tablet outbox encryption**: per-owner, non-extractable AES-GCM keys in the
+   IndexedDB `device_keystore`. Outbox and draft payloads are encrypted and
+   require a stable owner. Keep unrecoverable legacy queue items explicit.
 6. **Internal scheduler fail-closed**: HTTP 503 if `INTERNAL_SCHEDULER_TOKEN` is
    unset; HTTP 403 on mismatch. Never fail open.
 7. **CI SQL UUIDs must be valid hexadecimal.** Characters like `s`, `p`, `q`
    silently abort Postgres before RLS assertions run.
 
+8. **Server-only text controls**. Set `EXTERNAL_PATIENT_TEXT_ENABLED=false`
+   in FastAPI and Edge for local briefings and patient summaries. Gemini requires
+   explicit opt-in in synthetic development. Voice and protocol Q&A have
+   separate provider paths. See [processor evidence](docs/PROCESSOR_EVIDENCE.md).
+9. **Database rollout**. Apply the tracked migrations in numeric order to a
+   disposable rehearsal database and run the workflow preflight before API
+   rollout. Follow the [preproduction evidence](docs/PREPRODUCTION_EVIDENCE.md)
+   for missing prerequisites and the phase 55–56 release hold.

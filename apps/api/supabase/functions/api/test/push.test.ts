@@ -186,3 +186,114 @@ Deno.test("constantTimeEqual: handles identical and differing strings safely", (
   assertEquals(constantTimeEqual("", ""), true);
   assertEquals(constantTimeEqual("", "non-empty"), false);
 });
+
+import { SignJWT } from "jose";
+import { push } from "../routes/push.ts";
+
+Deno.test("validatePushEndpoint: allows explicit :443 port", () => {
+  validatePushEndpoint("https://fcm.googleapis.com:443/fcm/send/sample-token");
+  const err = assertThrows(
+    () => validatePushEndpoint("https://fcm.googleapis.com:8443/fcm/send/sample-token"),
+    HttpError,
+  );
+  assertEquals(err.status, 400);
+});
+
+Deno.test("DELETE /api/push/subscribe removes user-owned endpoint without host-suffix check", async () => {
+  const secret = "synthetic-secret-for-push-delete-test!!";
+  _setConfigForTest(testConfig({ supabaseJwtSecret: secret, revocationRecheckSeconds: 0 }));
+  const token = await new SignJWT({ sub: "doc-1" }).setProtectedHeader({ alg: "HS256" })
+    .setAudience("authenticated").setExpirationTime("5m").sign(new TextEncoder().encode(secret));
+  const originalFetch = globalThis.fetch;
+  let deletedEndpoint: string | null = null;
+  globalThis.fetch = (input, init) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    if (url.pathname.endsWith("/fn_rate_limit")) return Promise.resolve(Response.json(true));
+    if (url.pathname.endsWith("/profiles")) {
+      return Promise.resolve(Response.json([{ role: "doctor", facility_id: "fac-1", is_active: true }]));
+    }
+    if (url.pathname.endsWith("/push_subscriptions") && req.method === "DELETE") {
+      deletedEndpoint = url.searchParams.get("endpoint");
+      return Promise.resolve(Response.json([]));
+    }
+    throw new Error(`Unexpected fetch: ${req.method} ${url.pathname}`);
+  };
+  try {
+    const legacyEndpoint = "https://retired-push.example.invalid:8443/sub/123";
+    const res = await push.request(`/api/push/subscribe?endpoint=${encodeURIComponent(legacyEndpoint)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assertEquals(res.status, 200);
+    assertEquals(deletedEndpoint, `eq.${legacyEndpoint}`);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("check-emergency-escalations isolates per-candidate update failures", async () => {
+  const secret = "synthetic-secret-for-push-escalate-test";
+  _setConfigForTest(testConfig({
+    supabaseJwtSecret: secret,
+    internalSchedulerToken: "sched-secret",
+    vapidPublicKey: "",
+    vapidPrivateKey: "",
+    revocationRecheckSeconds: 0,
+  }));
+  const token = await new SignJWT({ sub: "sup-1" }).setProtectedHeader({ alg: "HS256" })
+    .setAudience("authenticated").setExpirationTime("5m").sign(new TextEncoder().encode(secret));
+  const originalFetch = globalThis.fetch;
+  const updatedIds: string[] = [];
+  globalThis.fetch = (input, init) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    if (url.pathname.endsWith("/fn_rate_limit")) return Promise.resolve(Response.json(true));
+    if (url.pathname.endsWith("/profiles")) {
+      return Promise.resolve(Response.json([{ role: "supervisor", facility_id: null, is_active: true }]));
+    }
+    if (url.pathname.endsWith("/case_records") && req.method === "GET") {
+      return Promise.resolve(Response.json([
+        {
+          id: "case-fail",
+          facility_id: "fac-1",
+          created_at: "2026-01-01T00:00:00Z",
+          last_escalated_at: null,
+          triage_level: "EMERGENCY",
+          overridden_triage: null,
+        },
+        {
+          id: "case-ok",
+          facility_id: "fac-1",
+          created_at: "2026-01-01T00:00:00Z",
+          last_escalated_at: null,
+          triage_level: "EMERGENCY",
+          overridden_triage: null,
+        },
+      ]));
+    }
+    if (url.pathname.endsWith("/case_records") && req.method === "PATCH") {
+      const idFilter = url.searchParams.get("id");
+      if (idFilter === "eq.case-fail") {
+        return Promise.resolve(Response.json({ code: "42501", message: "rls denied" }, { status: 403 }));
+      }
+      updatedIds.push(idFilter ?? "");
+      return Promise.resolve(Response.json([{ id: "case-ok" }]));
+    }
+    throw new Error(`Unexpected fetch: ${req.method} ${url.pathname}`);
+  };
+  try {
+    const res = await push.request("/api/push/check-emergency-escalations", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "x-internal-scheduler-token": "sched-secret",
+      },
+    });
+    assertEquals(res.status, 200);
+    assertEquals(await res.json(), { checked: 2, escalated: 1 });
+    assertEquals(updatedIds, ["eq.case-ok"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

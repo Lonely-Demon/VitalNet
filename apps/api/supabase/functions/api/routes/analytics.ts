@@ -14,7 +14,7 @@ import { getSupabaseForUser, HttpError } from "../_shared/database.ts";
 import { resolveFacilityScope } from "../_shared/scoping.ts";
 import { runQuery } from "../_shared/queryTimeout.ts";
 import { AuditEventType, getClientIp, logPhiAccess } from "../_shared/audit.ts";
-import { toCsv } from "../_shared/csv.ts";
+import { streamCsv } from "../_shared/csv.ts";
 import {
   type AshaWorkerRow,
   buildDailyVolume,
@@ -30,14 +30,7 @@ import type { AppEnv } from "../_shared/types.ts";
 
 export const analytics = new Hono<AppEnv>();
 
-// Fail CLOSED, not open. resolveFacilityScope throws HTTP 400 for any
-// non-admin whose account has no facility assigned, instead of the previous
-// behaviour of silently dropping the facility filter (scoped=false) and
-// widening the query to every facility in the system. `scoped` is true
-// whenever a facility filter must be applied (non-admin); admin resolves to
-// null (system-wide) exactly as before. RLS on case_records independently
-// backstops this, but a misprovisioned account must never fall through to an
-// unscoped aggregate here regardless.
+// Caller identity and RLS independently scope non-global roles.
 function resolveScope(user: { resolvedRole: string; resolvedFacilityId: string | null }) {
   const facilityId = resolveFacilityScope(user.resolvedRole, user.resolvedFacilityId, null);
   return { role: user.resolvedRole, facilityId, scoped: facilityId !== null };
@@ -61,7 +54,7 @@ analytics.get(
     const [totalRes, distRes, weekRes, reviewedRes, ashaRes] = await Promise.all([
       runQuery(
         async () => {
-          let q = db.from("case_records").select("id", { count: "exact" }).is("deleted_at", null);
+          let q = db.from("case_records").select("id", { count: "exact", head: true }).is("deleted_at", null);
           if (scoped) q = q.eq("facility_id", facilityId);
           // supabase-js returns PostgREST errors as { data: null, error }
           // WITHOUT throwing (unlike supabase-py, which raises) — throw
@@ -109,7 +102,7 @@ analytics.get(
       ),
       runQuery(
         async () => {
-          let q = db.from("case_records").select("id", { count: "exact" }).is("deleted_at", null).not(
+          let q = db.from("case_records").select("id", { count: "exact", head: true }).is("deleted_at", null).not(
             "reviewed_at",
             "is",
             null,
@@ -270,10 +263,7 @@ analytics.get(
     const failures: string[] = [];
     const res = await runQuery(
       async () => {
-        // model_tier, not triage_level — see analyticsStats.ts's buildMlAgreement
-        // header for why this endpoint grades the advisory model's opinion, not
-        // the (now rules-authoritative) triage decision.
-        let q = db.from("case_outcomes").select("actual_severity, case_records!inner(model_tier, facility_id)");
+        let q = db.from("case_outcomes").select("actual_severity, case_records!inner(triage_level, facility_id)");
         if (scoped) q = q.eq("case_records.facility_id", facilityId);
         // Same as /summary: supabase-js does NOT throw on PostgREST errors.
         const res = await q;
@@ -320,7 +310,7 @@ const EXPORT_COLUMNS = [
 analytics.get(
   "/api/analytics/export",
   rateLimit(10, 60),
-  requireRole("doctor", "admin", "supervisor", "super_admin"),
+  requireRole("doctor", "admin", "super_admin"),
   async (c) => {
     const user = c.get("user");
     const dateFrom = c.req.query("date_from");
@@ -344,11 +334,8 @@ analytics.get(
     const db = getSupabaseForUser(user.token);
     const { role, facilityId, scoped } = resolveScope(user);
 
-    const rows: Array<Record<string, unknown>> = [];
-    let offset = 0;
-    while (true) {
-      const currentStart = offset;
-      const currentEnd = offset + CHUNK_SIZE - 1;
+    const csv = await streamCsv(EXPORT_COLUMNS, CHUNK_SIZE, async (currentStart) => {
+      const currentEnd = currentStart + CHUNK_SIZE - 1;
       const failures: string[] = [];
       const res = await runQuery(
         async () => {
@@ -374,26 +361,18 @@ analytics.get(
       if (failures.length || !res) {
         throw new HttpError(502, "Export query failed — try a narrower date range");
       }
-      const chunk = (res?.data ?? []) as unknown as Array<Record<string, unknown>>;
-      rows.push(...chunk);
-      if (chunk.length < CHUNK_SIZE) {
-        break;
-      }
-      offset += CHUNK_SIZE;
-    }
-
-    const csv = toCsv(EXPORT_COLUMNS, rows);
-
-    await logPhiAccess({
-      eventType: AuditEventType.PHI_EXPORT,
-      userId: (user.sub as string | undefined) ?? "unknown",
-      userRole: role,
-      resourceType: "case_records",
-      resourceId: null,
-      facilityId: scoped ? facilityId : null,
-      ipAddress: getClientIp(c),
-      details: { row_count: rows.length, date_from: dateFrom, date_to: dateTo },
-    });
+      return (res.data ?? []) as unknown as Array<Record<string, unknown>>;
+    }, (count, completed) =>
+      logPhiAccess({
+        eventType: AuditEventType.PHI_EXPORT,
+        userId: (user.sub as string | undefined) ?? "unknown",
+        userRole: role,
+        resourceType: "case_records",
+        resourceId: null,
+        facilityId: scoped ? facilityId : null,
+        ipAddress: getClientIp(c),
+        details: { row_count: count, completed, date_from: parsedFrom.toISOString(), date_to: parsedTo.toISOString() },
+      }));
 
     // Built from the PARSED dates (like the Python original's
     // parsed_from.date()), never the raw query strings — keeps
@@ -403,6 +382,7 @@ analytics.get(
     }.csv`;
     return c.body(csv, 200, {
       "Content-Type": "text/csv",
+      "Cache-Control": "no-store",
       "Content-Disposition": `attachment; filename="${filename}"`,
     });
   },

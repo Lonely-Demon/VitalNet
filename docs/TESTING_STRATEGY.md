@@ -9,14 +9,10 @@ how we know it actually works and keeps working.
 
 Three things matter more than raw coverage percentage in this codebase:
 
-1. **The online/offline triage guarantee is non-negotiable.** The single
-   most important test property in this repo is: *the same patient data
-   produces the same triage tier whether computed server-side in Python or
-   client-side in JS.* Two dedicated parity-test pairs enforce this at two
-   different layers (tree evaluation, feature engineering) — see below.
-   Never weaken or skip these to "unblock" a PR; a failure here means
-   offline and online triage can silently disagree, which is a patient-
-   safety defect, not a test nuisance.
+1. **Test the shared triage contract.** The browser and Edge share
+   `clinical-core`. The committed golden vectors test feature engineering
+   and tree evaluation, while the [synthetic conformance replay](evaluation/CONFORMANCE_PROVENANCE.md)
+   compares browser-style hybrid output against stored FastAPI labels.
 2. **Safety invariants are tested as properties, not examples.** Rather than
    "given this one hardcoded vector, assert EMERGENCY," `test_classifier_
    safety.py` and `test_admin_authz.py` assert structural guarantees across
@@ -25,12 +21,10 @@ Three things matter more than raw coverage percentage in this codebase:
    regressions (a new admin route added without the auth guard; a new
    extreme-vital combination the safety net doesn't cover) that
    example-based tests would miss entirely.
-3. **Tests should run without a live Supabase project wherever possible.**
-   `conftest.py` injects fake, JWT-*format* (but not real) credentials so
-   module-level Supabase client construction succeeds offline. Only
-   `test_e2e.py` and the Playwright spec genuinely need a live server +
-   real project — everything else runs in CI with zero external
-   dependencies.
+3. **Keep routine testing isolated.** FastAPI unit tests use synthetic
+   configuration and mocks. Browser tests use local mock routes or replay
+   fixtures. The standalone deployed integration checks require a separate
+   staging environment and synthetic test identities.
 
 ## Backend
 
@@ -47,20 +41,27 @@ new tests shouldn't follow this pattern going forward).
 
 ### Layer 2 — pytest suite (offline, CI-enforced)
 ```bash
-cd backend && pytest tests/ --ignore=tests/test_e2e.py -v
+# From the repository root in the backend virtual environment
+python -m pip install -r backend/requirements.txt pytest==8.3.4 pytest-asyncio==0.24.0 sqlparse==0.6.1
+python -m pytest backend/tests/ --ignore=backend/tests/test_e2e.py -v
 ```
 
 | File | What it guarantees |
 |---|---|
 | `test_classifier_safety.py` | Property tests: no extreme-vital combination is ever non-EMERGENCY; PALS-aligned age-banded vital thresholds; the NEWS2 floor never yields ROUTINE on a concerning single vital; `low_confidence` is present and boolean on every prediction. |
 | `test_admin_authz.py` | Walks every route registered in `admin_routes.py`, `dsr_routes.py`, and `metrics_routes.py` and asserts it carries `require_role('admin')` — the *only* access boundary on the RLS-bypassing service-role client (`docs/DECISIONS.md` §7, §44). Validates PHC admin permission boundaries against privilege escalation. |
-| `test_feature_parity.py` | Replays `tests/fixtures/golden_feature_vectors.json` through `ClinicalFeatureEngineer` and asserts an exact (1e-6 tolerance) match — half of the online/offline guarantee (see Frontend layer below for the other half). Freezes the clock (`docs/DECISIONS.md` §12). |
+| `test_feature_parity.py` | Replays `tests/fixtures/golden_feature_vectors.json` through `ClinicalFeatureEngineer` and asserts an exact (1e-6 tolerance) match — the Python feature-engineering regression contract. Freezes the clock (`docs/DECISIONS.md` §12). |
 | `test_bulk_user_import.py` | Row-isolation for CSV bulk onboarding — one bad row (weak password, missing facility) must not fail the batch, and a profile-provisioning failure must roll back the orphaned auth user. |
 | `test_sms_parser.py` | Unit tests for the Tier-3 SMS-fallback scaffolding's fixed-format parser — pure logic, no mocking needed. |
 | `test_scoping.py` | `resolve_facility_scope()` — the shared admin-global/role-owns-facility rule (`docs/DECISIONS.md` §25/§26). |
 | `test_supervisor_routes.py` | `_aggregate_team_metrics()` — per-worker grouping, rate computation, sort order. |
 | `test_outbreak_routes.py` | `_compute_ears_signals()` — floor enforcement, stable/noisy-baseline non-flagging, spike/zero-baseline flagging (`docs/DECISIONS.md` §26). |
-| `test_protocol_answer.py` | `generate_protocol_answer()` — grounded/ungrounded contract, Groq→Gemini fallback, canned fallback, input sanitization (`docs/DECISIONS.md` §27). |
+| `test_phase53_security_hardening.py` | Scheduler and SMS gateway authorization, supervisor boundaries, and facility scoping. |
+| `test_phase54_scale_hardening.py` | Server scale hardening without changing caller scoping or response contracts. |
+| `test_jwt_verification.py`, `test_database_pool.py` | PyJWT verification paths and per-request authorization isolation with a shared HTTP transport. |
+| `test_referral_routes.py`, `test_sbar.py`, `test_startup_contract.py` | Capacity conflict handling, deterministic handoff format, and required schema projections and RPC. |
+| `test_voice_upload_bounds.py` | Bounded audio reads and guards before provider calls. |
+| `test_protocol_answer.py` | `generate_protocol_answer()` — grounded/ungrounded contract, Groq fallback, gated synthetic-development Gemini, canned fallback, input sanitization (`docs/DECISIONS.md` §27). |
 
 `conftest.py` sets fallback fake Supabase credentials (`setdefault` — a
 real CI secret always wins) so the whole suite runs with zero network
@@ -182,12 +183,12 @@ data, not fabricated data.
 ## apps/api (Supabase Edge Functions)
 
 ```bash
-cd packages/clinical-core && pnpm run build   # apps/api's deno.json import map
-                                                # resolves @vitalnet/clinical-core
-                                                # from its compiled dist/, same
-                                                # gotcha as the a11y suite above
+pnpm --filter @vitalnet/clinical-core build
 cd apps/api/supabase/functions/api
-deno test --allow-net --allow-env
+deno check --frozen index.ts
+deno test --frozen --allow-net --allow-env
+deno lint .
+deno fmt --check .
 ```
 The Deno suite covers every `_shared/*.ts` module and route helper — auth (hybrid
 JWT + JWKS), rate limiting, CSRF/device guard, scoping, the analytics
@@ -202,22 +203,25 @@ too), which runs on every PR/push touching `apps/api/**` or
 `test/` following the existing pattern, and don't assume CI will remind you
 if a route change breaks an untested one.
 
-Not covered by any of this: `apps/api` has never been deployed to a real
-Supabase project. Everything above is unit/contract-level — things like
-JWKS verification against a project's actual signing algorithm, or Deno's
-`web-push` npm-compat, can only be proven by a live smoke test against an
-actual project, which needs real credentials. `apps/web/src/api/base.js`'s
-`ENDPOINT_BACKEND` map still routes every endpoint to `'legacy'` (the
-FastAPI backend) for this reason — nothing is actually cut over yet.
+Not covered by this suite: `apps/api`'s deployed integration has not been
+verified against the configured preproduction Supabase project. These tests
+do not prove JWKS verification against that project's signing algorithm or
+Deno's `web-push` npm compatibility. Those require a credentialed,
+preproduction-only live smoke before expanding Edge routing. No production
+traffic or patient submissions are authorized by a passing unit suite.
+See [Edge staging acceptance](EDGE_STAGING_ACCEPTANCE.md) for the read-only
+smoke command and the separate push delivery evidence still required.
 
-Real RPC call shapes are now schema-verified, though: a testing pass found
-that `backend/supabase/migrations/phase28` through `phase31` — the
-SECURITY DEFINER functions every one of `apps/api`'s RPC calls depends on,
-including `fn_rate_limit` which the middleware calls on every request —
-had never been applied to the live project (docs/DECISIONS.md §35 has the
-full story). They have now been applied and re-verified live. The
-`migration-replay` job below exists specifically so a tracked migration
-silently never landing can't happen again undetected.
+`apps/web/src/api/base.js` currently routes `health`, `outbreak.signals`,
+and `referrals.listFacilities` to Edge when `VITE_EDGE_API_BASE_URL` is set;
+those entries fall back to FastAPI when it is empty. Every other mapped
+endpoint targets FastAPI. The read-route configuration is not evidence of
+live integration acceptance; see `docs/REPOSITORY_STATUS.md` for the gate.
+
+An earlier deployment review found drift in phases 28–31 and recorded its
+reconciliation in [decision §35](DECISIONS.md). The December preproduction
+review covered a different project state and found missing referral
+prerequisites. [Preproduction evidence](PREPRODUCTION_EVIDENCE.md)
 
 ## DB schema drift (`db-schema-drift.yml`)
 
@@ -225,7 +229,7 @@ silently never landing can't happen again undetected.
 project's `public` schema (via pg_catalog introspection — see its header),
 not hand-written. Its header records `SNAPSHOT_BASELINE_PHASE` — the last
 migration phase already folded into it. On any PR touching
-`backend/supabase/migrations/**`, `schema_snapshot.sql`, or `ci_stubs.sql`,
+the backend migrations, replay inputs, or the drift workflow itself,
 `migration-replay` loads the snapshot into a disposable `postgres:16`
 service container (after `backend/supabase/ci_stubs.sql` stubs the
 Supabase-managed `auth` schema, the `authenticated`/`anon` PostgREST roles,
@@ -234,24 +238,43 @@ every tracked migration numbered higher than the baseline, in order. If a
 new migration doesn't apply cleanly against the tracked baseline, this job
 fails and says exactly which file broke.
 
-That alone only proves the DDL parses — connecting as the postgres
-superuser bypasses RLS entirely regardless of what any policy says, so a
-migration could break access control while still applying cleanly. The
-job's last step, `backend/supabase/ci_rls_regression_check.sql`, closes
-that gap: it seeds a facility/profile/case record, then `SET ROLE
-authenticated` and simulates two real requests via
-`set_config('request.jwt.claims', ...)` — a user with a self-set
-`user_metadata.role = "admin"` but no matching `public.profiles` row
-(must see nothing), and a real admin with a matching row (must see
-everything) — the same functional technique used to verify the phase32
-fix by hand (docs/DECISIONS.md §36), now re-run on every relevant PR
-instead of once.
+The replay runs as a database owner. The phase 44 fingerprint call and the
+final fingerprint query each receive a simulated service claim scoped to
+their own connection. The restricted-role tests run in separate sessions.
 
-No live credentials needed for either step — nothing here compares against
-the actual live project. That's a separate, harder problem
-(`live-schema-fingerprint`, calling `fn_schema_fingerprint()` against the
-live database weekly) deferred until someone adds live Supabase secrets to
-the repo.
+The replay first requires zero rows from `workflow_preflight.sql` and then
+runs functional, contract, and negative regression checks:
+
+1. `backend/supabase/ci_rls_regression_check.sql` seeds synthetic profiles,
+   facilities and cases, sets the authenticated role and simulates JWT claims
+   to check row visibility, profile authority and aggregate access.
+2. `backend/supabase/ci_referral_check.sql` reuses the fixtures. It checks the
+   anonymous startup probe, duplicate rejection, the sending and receiving
+   roles, immutable referral links, transition order and a 48-hour follow-up
+   on the original case. It rolls back its changes.
+3. `backend/supabase/ci_continuity_check.sql` verifies submitter column
+   protection, clinician review preservation on SMS promotion, follow-up
+   completion, and atomic DSR erasure (`fn_erase_case_pii`).
+4. Anonymous `SELECT public.edge_contract_ready()` as `ROLE anon`, plus
+   `tools/release/edge_preflight.sql` verifying phase 56–58 prerequisites,
+   triggers, `SECURITY INVOKER` / `search_path`, and least-privilege grants.
+5. `backend/tests/sql/pr*.sql` regression and negative contract checks
+   (`pr192_escalation_trigger.sql`, `pr192_followup_preservation.sql`,
+   `pr192_referral_dedup_and_insert_guard.sql`, `pr194_get_user_role_grant.sql`,
+   `pr194_promotion_ownership.sql`, `pr194_edge_contract_negative.sql`,
+   `pr193_edge_preflight_negative.sql`).
+
+All replay checks run without live credentials. The separate weekly
+`live-schema-fingerprint` job calls `fn_schema_fingerprint()` with the
+configured Supabase secrets and compares the result with a reviewed
+32-character lowercase hexadecimal fingerprint. Missing configuration,
+HTTP errors, invalid responses or drift fail the job. Investigate mismatches
+privately. The log omits response bodies and database policy definitions.
+This fingerprint covers columns, constraints and policies. The replay and
+startup checks separately verify the referral trigger and active-case index.
+Run `bash backend/tests/sql/rehearse_workflow_recovery.sh` with PostgreSQL 16
+tools in a non-root shell to replay the specific missing prerequisites
+observed in staging. [Preproduction evidence](PREPRODUCTION_EVIDENCE.md#local-reconstruction-of-the-ten-gaps)
 
 The baseline doesn't need to be bumped when you add a migration —
 migrations just keep layering on top of it indefinitely. Only regenerate
@@ -260,22 +283,27 @@ fold migrations in to keep the container-load step fast, or if you
 discover further untracked live drift that needs recapturing the way §35
 and §36 did.
 
+## Root aggregate test command
+
+From the repository root, `corepack pnpm test` runs workspace package tests,
+the web offline/adversarial Node suite, and the training pipeline smoke test.
+The latter requires Python dependencies from
+`backend/requirements-train.txt`; the script builds clinical-core before
+running. CI also runs it in the path-scoped `training-smoke.yml` workflow.
+
 ## What CI actually runs automatically
 
-On every PR: `ruff check` (backend), the pytest suite minus `test_e2e.py`
-(backend), the clinical-core tests and `pnpm --filter @vitalnet/web run build`,
-the `tests/a11y.spec.js` axe-core scan (`a11y-frontend-pr`), and CodeQL
-analysis (Python + JS/TypeScript + GitHub Actions workflows) — all in
-`.github/workflows/ci.yml`. On any PR
-touching `backend/supabase/migrations/**`, `schema_snapshot.sql`, or
-`ci_stubs.sql`: `migration-replay` in `.github/workflows/db-schema-drift.yml`
-(above). Separately, on any PR/push touching
-`apps/api/**` or `packages/clinical-core/**`:
-`.github/workflows/api-edge-function.yml`'s `test` job (fmt/lint/typecheck
-+ the 121-test Deno suite above). `offline.spec.js` is documented above as
-something a contributor should run locally — check the two workflow files
-for the exact current CI job list, since this doc can drift from them (the
-workflow files are the source of truth for what actually gates merges).
+| Workflow | Checks |
+|---|---|
+| [CI](../.github/workflows/ci.yml) | PR action pins, protected paths, Python dependency manifests, and backend lint. Push and PR jobs run offline pytest, clinical-core and web unit tests, and the web build. The PR browser job covers accessibility, patient history, locale manifests, connectivity, referral capacity, and outbox recovery. |
+| [Edge function](../.github/workflows/api-edge-function.yml) | Path-scoped Deno formatting, lint, frozen type check and tests. |
+| [Deno dependency audit](../.github/workflows/deno-deps-audit.yml) | Frozen graph check and Deno dependency audit. |
+| [Schema drift](../.github/workflows/db-schema-drift.yml) | Disposable replay on relevant PRs and a separate scheduled or manual live fingerprint comparison. |
+| [Training smoke](../.github/workflows/training-smoke.yml) | Path-scoped synthetic training-pipeline checks. |
+
+The December workspace verification and PR #178 hosted failures are
+recorded separately. [Repository status](REPOSITORY_STATUS.md) ·
+[Preproduction evidence](PREPRODUCTION_EVIDENCE.md)
 
 ## Adding a new test
 

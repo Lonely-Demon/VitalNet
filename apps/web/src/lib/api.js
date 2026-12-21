@@ -4,7 +4,7 @@
  * The monolithic api.js has been decomposed into domain-specific modules:
  *   - @/api/auth.js       → authHeaders
  *   - @/api/cases.js      → getCases, reviewCase, getMySubmissions, overrideTriage, recordCaseOutcome, getPatientSummary, getCaseHistoryByPatientKey
- *   - @/api/admin.js      → adminList/Create/Update/Deactivate/Reactivate users + facilities + stats
+ *   - @/api/admin.js      → adminList/Create/Update/Deactivate/Reactivate users + facilities
  *   - @/api/analytics.js  → getAnalyticsSummary, getResponseTimes
  *   - @/api/supervisor.js → getTeamMetrics
  *   - @/api/outbreak.js   → getOutbreakSignals
@@ -28,8 +28,6 @@ export {
   adminListFacilities,
   adminCreateFacility,
   adminToggleFacility,
-  adminGetStats,
-  adminGetAuditLog,
 } from '@/api/admin'
 export { getAnalyticsSummary, getResponseTimes, getMlAgreement, exportCases } from '@/api/analytics'
 export { listActiveFacilities, createReferral, listReferrals, updateReferralStatus, updateFacilityCapacity } from '@/api/referrals'

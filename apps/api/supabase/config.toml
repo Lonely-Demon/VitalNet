@@ -1,0 +1,9 @@
+project_id = "vitalnet"
+
+[functions.api]
+enabled = true
+entrypoint = "./functions/api/index.ts"
+# Hono validates protected requests with project JWTs (including asymmetric
+# signing keys) or the dedicated scheduler credential. OPTIONS and anonymous
+# health probes must reach the router without a bearer token.
+verify_jwt = false

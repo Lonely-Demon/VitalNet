@@ -1,31 +1,34 @@
 name: apps/api (Edge Function)
 
-# Round 6 rebuild plan, Phase 3 — the new Deno/Hono edge function backend.
-# Runs independently of the pnpm-based frontend/clinical-core CI (ci.yml)
-# since this app has its own toolchain (Deno, not Node/pnpm) and its own
-# deno.json import map — EXCEPT for @vitalnet/clinical-core (Phase 4/5),
-# which apps/api imports via a relative path straight into that package's
-# build output (deno.json's import map), not a published package. dist/ is
-# gitignored, so a fresh checkout has none — this job's pnpm/build steps
-# below are load-bearing, not incidental: without them every Deno step
-# fails to resolve @vitalnet/clinical-core (verified locally by moving
-# packages/clinical-core/dist/ aside and re-running `deno check`).
-#
-# Two jobs: `test` runs on every PR/push touching this app; `deploy`
-# (Phase 6) is workflow_dispatch-only — see its own header comment for why
-# this is not wired to fire automatically yet.
-
 on:
   pull_request:
     paths:
       - "apps/api/**"
       - "packages/clinical-core/**"
+      - "apps/web/public/models/**"
+      - ".github/workflows/api-edge-function.yml"
+      - "tools/training/validate_tree_bundle.py"
+      - "pnpm-lock.yaml"
   push:
     branches: [main, dev]
     paths:
       - "apps/api/**"
       - "packages/clinical-core/**"
-  workflow_dispatch: {}
+      - "apps/web/public/models/**"
+      - ".github/workflows/api-edge-function.yml"
+      - "tools/training/validate_tree_bundle.py"
+      - "pnpm-lock.yaml"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Deployment environment
+        required: true
+        type: choice
+        options: [staging, production]
+      confirmation:
+        description: Full SHA of reviewed test (staging) or main (production) commit
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -34,6 +37,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    outputs:
+      package_sha: ${{ steps.package.outputs.sha }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -42,10 +47,10 @@ jobs:
 
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
-          node-version: '20'
+          node-version: '24.x'
       - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2 # v4.0.0
         with:
-          version: '9'
+          version: '9.15.9'
       - name: Install workspace deps (no install scripts)
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build @vitalnet/clinical-core
@@ -56,7 +61,7 @@ jobs:
 
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed  # v2.0.5
         with:
-          deno-version: v2.x
+          deno-version: '2.9.8'
 
       - name: Format check
         working-directory: apps/api/supabase/functions/api
@@ -68,29 +73,52 @@ jobs:
 
       - name: Typecheck
         working-directory: apps/api/supabase/functions/api
-        run: deno check index.ts
+        run: deno check --frozen index.ts
 
       - name: Test
         working-directory: apps/api/supabase/functions/api
-        run: deno test --allow-net --allow-env
+        run: deno test --frozen --allow-net --allow-env
+
+      - name: Verify clinical model and packaged Edge entrypoint
+        id: package
+        run: |
+          python3 -m unittest apps/api/test_package_edge.py
+          python3 tools/training/validate_tree_bundle.py
+          python3 apps/api/package_edge.py "$RUNNER_TEMP/edge-release"
+          cd "$RUNNER_TEMP/edge-release/supabase/functions/api"
+          deno check --frozen index.ts
+          # Type checking alone cannot catch failures initializing the model or router.
+          deno eval --frozen '
+            import app from "./app.ts";
+            const response = await app.request("/api/submit", { method: "OPTIONS" });
+            if (response.status !== 204) throw new Error("Packaged router failed preflight");
+          '
+          cd "$RUNNER_TEMP/edge-release"
+          digest=$(find supabase -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
+          echo "sha=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - name: Check manual deployment target
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TARGET: ${{ inputs.target }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -eu
+          case "$TARGET:$GITHUB_REF" in
+            staging:refs/heads/test|production:refs/heads/main) ;;
+            *) echo "::error::Select test for staging or main for production."; exit 1 ;;
+          esac
+          test "$CONFIRMATION" = "$GITHUB_SHA" || { echo "::error::Confirm the full revision SHA."; exit 1; }
 
   deploy:
-    # Manual-only (workflow_dispatch), never on push/PR: apps/api has not
-    # received production traffic yet — every entry in apps/web's
-    # ENDPOINT_BACKEND map is still 'legacy' (backend/app/, the FastAPI
-    # backend), and the riskiest ports (webpush VAPID crypto, JWKS/ES256
-    # auth) have no live-network test coverage by design (see test/
-    # auth.test.ts and test/idempotency.test.ts's headers). This job exists
-    # so deploying is a deliberate, auditable action once cutover actually
-    # starts (Round 6 rebuild plan Phase 3, verification item 3:
-    # "flip one endpoint in the base map -> run E2E -> watch audit/metrics"),
-    # not something that fires on every merge to main. Requires the test
-    # job's checks to have already been green on the commit being deployed.
     needs: test
     if: github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: edge-deploy-${{ inputs.target }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: production
+    environment: ${{ inputs.target }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
@@ -99,10 +127,10 @@ jobs:
 
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
-          node-version: '20'
+          node-version: '24.x'
       - uses: pnpm/action-setup@fe02b34f77f8bc703788d5817da081398fad5dd2 # v4.0.0
         with:
-          version: '9'
+          version: '9.15.9'
       - name: Install workspace deps (no install scripts)
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build @vitalnet/clinical-core
@@ -110,24 +138,47 @@ jobs:
         # time, including this relative dependency — see apps/api/README.md.
         run: pnpm --filter @vitalnet/clinical-core build
 
-      - name: Check deploy credentials are configured
-        id: creds
-        run: |
-          if [ -z "${{ secrets.SUPABASE_ACCESS_TOKEN }}" ] || [ -z "${{ secrets.SUPABASE_PROJECT_REF }}" ]; then
-            echo "::warning::SUPABASE_ACCESS_TOKEN and/or SUPABASE_PROJECT_REF repo secrets are not set — nothing to deploy to yet. This is expected before cutover; skipping without failing the run."
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520  # v3.0.0
-        if: steps.creds.outputs.configured == 'true'
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed
         with:
-          version: latest
+          deno-version: '2.9.8'
 
-      - name: Deploy edge function
-        if: steps.creds.outputs.configured == 'true'
-        working-directory: apps/api
+      - name: Validate isolated deployment package
         env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-        run: supabase functions deploy api --project-ref "${{ secrets.SUPABASE_PROJECT_REF }}"
+          TESTED_SHA: ${{ needs.test.outputs.package_sha }}
+        run: |
+          python3 apps/api/package_edge.py "$RUNNER_TEMP/edge-release"
+          cd "$RUNNER_TEMP/edge-release/supabase/functions/api"
+          deno check --frozen index.ts
+          cd "$RUNNER_TEMP/edge-release"
+          digest=$(find supabase -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum)
+          test "${digest%% *}" = "$TESTED_SHA" || { echo "::error::Package differs from tested files."; exit 1; }
+
+      - uses: supabase/setup-cli@46f7f98c7f948ad727d22c1e67fab04c223a0520
+        with:
+          version: '2.76.15'
+
+      # Protect the production environment with required reviewers in GitHub
+      # repository settings before enabling production cutover. Edge runtime
+      # defaults EXTERNAL_PATIENT_TEXT_ENABLED to false (privacy-by-default).
+      - name: Deploy reviewed revision to the selected project
+        env:
+          TARGET: ${{ inputs.target }}
+          STAGING_REF: ${{ vars.EDGE_STAGING_PROJECT_REF }}
+          PRODUCTION_REF: ${{ vars.EDGE_PRODUCTION_PROJECT_REF }}
+          APPROVED_SHA: ${{ vars.EDGE_APPROVED_PRODUCTION_SHA }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets[inputs.target == 'production' && 'EDGE_PRODUCTION_ACCESS_TOKEN' || 'EDGE_STAGING_ACCESS_TOKEN'] }}
+        run: |
+          set -eu
+          if [[ ! "$STAGING_REF" =~ ^[a-z0-9]{20}$ || ! "$PRODUCTION_REF" =~ ^[a-z0-9]{20}$ || "$STAGING_REF" == "$PRODUCTION_REF" ]]; then
+            echo "::error::Configure distinct staging and production project references."
+            exit 1
+          fi
+          if [[ "$TARGET" == production ]]; then
+            test "$APPROVED_SHA" = "$GITHUB_SHA" || { echo "::error::Production approval missing for this revision."; exit 1; }
+            project="$PRODUCTION_REF"
+          else
+            project="$STAGING_REF"
+          fi
+          cd "$RUNNER_TEMP/edge-release"
+          test -n "$SUPABASE_ACCESS_TOKEN" || { echo "::error::Missing deployment token."; exit 1; }
+          supabase functions deploy api --project-ref "$project" --use-api

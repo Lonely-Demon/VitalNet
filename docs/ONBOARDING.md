@@ -37,25 +37,32 @@ python -m venv venv
 source venv/bin/activate   # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
-You'll need a Supabase project (free tier is fine for local dev) — create
-one at supabase.com, then run every file in `backend/supabase/migrations/`
-**in numeric order** against its SQL editor. Copy `backend/.env.example` to
-`backend/.env.local` and fill in your project's URL/keys plus a Groq API
-key (free tier at console.groq.com).
+Create a dedicated development Supabase project with synthetic data. Apply
+the SQL in `backend/supabase/migrations/` in numeric order through phase 56
+for this candidate. For an existing project, follow the
+[deployment runbook](DEPLOYMENT_RUNBOOK.md) and reconcile its migration ledger
+first. Copy `backend/.env.example` to `backend/.env.local` and fill in the
+project URL and Supabase keys. The example uses local briefings and summaries
+with `EXTERNAL_PATIENT_TEXT_ENABLED=false`, so getting started requires no AI
+provider key.
 
 ```bash
 python -m uvicorn app.main:app --reload --port 8000
 ```
 Visit http://localhost:8000/api/health — you should see
 `{"status": "ok", "version": "..."}`. If you see `"degraded"`, check the
-terminal output: either the database connection or the ML classifier
-failed to load, and the log will say which.
+terminal output for database connectivity or model loading. If the server
+exits during startup, check its schema compatibility error and confirm the
+required migrations, API grants and PostgREST schema cache.
 
 ### 1.3 Web application
-From the repository root, install the workspace dependencies and create the
-frontend environment file:
+Use Node.js 24 and pnpm 9.15.9 to match CI. From the repository root,
+install the workspace and build the shared clinical package before starting
+Vite.
+
 ```bash
-pnpm install --filter @vitalnet/web...
+pnpm install --frozen-lockfile
+pnpm --filter @vitalnet/clinical-core build
 cp apps/web/.env.example apps/web/.env.local
 ```
 Fill in the Supabase URL/anon key and

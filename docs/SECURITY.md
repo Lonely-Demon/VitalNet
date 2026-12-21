@@ -40,27 +40,34 @@ graph LR
 
 ## Authentication and authorization
 
-- **Hybrid JWT verification** (`app/core/auth.py` and `apps/api/_shared/auth.ts`) — signature/`exp`/`aud`
-  verified locally on the hot path (no per-request Supabase network call).
-  Supports both legacy `HS256` shared secrets and asymmetric `RS256`/`ES256` JWKS
-  (fetched and cached in-process from Supabase JWKS endpoints with strict hostname validation).
-  Prevents network fallback overhead and rate-limit IP collisions.
+- **JWT verification** varies by runtime. FastAPI uses PyJWT for local HS256
+  verification when enabled and can fall back to Supabase Auth. Its rate
+  limiter verifies subjects with HS256 or cached project JWKS. Edge uses
+  `jose` for supported local verification, including project JWKS, and keeps
+  a bounded profile cache. See the [Edge staging acceptance gate](EDGE_STAGING_ACCEPTANCE.md)
+  for the outstanding deployed verification.
 - **Role and facility scope are never trusted from the JWT's own
   `user_metadata`** — they're re-resolved from the `profiles` table on
   every request (cached per-user in a bounded LRU cache with short TTL).
-  A deactivated user or changed role fails closed within that window.
-- **`require_role(*roles)`** gates every authenticated route. For
-  `/api/admin/*`, this is the *only* access boundary (the service-role
-  client bypasses RLS entirely) — `tests/test_admin_authz.py` mechanically
-  asserts every admin route carries it (`docs/DECISIONS.md` §7).
+  A successful refresh picks up account and scope changes. FastAPI can
+  reuse the last known profile on a transient lookup failure. Missing or
+  unresolved profiles without a cached state fail closed.
+- **`require_role(*roles)`** gates authenticated routes. Service-role
+  queries bypass RLS, so handlers that use them enforce the route's own
+  role and resource scope. For example, PHC admins can export or erase
+  cases in their own facility and super admins may act across facilities.
+  Supervisors have aggregate access and cannot directly read, export or
+  erase clinical case rows.
 - **Row-level authorization** on top of role checks: a `doctor` is scoped
   to their own `facility_id`, an `asha_worker` to their own submissions.
   Enforced both in application code (`_authorize_case_row_access()`, `_authorize_dsr_access()`)
   and by Postgres RLS — two independent layers, not one.
-- **Shared-device session isolation** (`apps/web`): offline outbox payloads are encrypted
-  at rest using an ephemeral AES-256-GCM session key stored in `sessionStorage`.
-  On logout, `sessionStorage` is cleared, preventing subsequent workers from inspecting
-  un-synced PHI in IndexedDB.
+- **Shared-device offline storage** (`apps/web`): new outbox payloads use
+  AES-256-GCM with a non-extractable, per-owner key persisted in the IndexedDB
+  device keystore. The encrypted payload binds the owner and event IDs.
+  The application scopes queue access to the current owner. Reloading can
+  preserve work for the same owner. Device, browser-origin and session
+  security remain relevant because the keystore lives on the device.
 
 ## Data protection
 
@@ -75,7 +82,9 @@ graph LR
 - **PHI audit logging** (`app/core/audit.py::log_phi_access`) records every
   create/read/update/export of patient data (event type, user, role,
   resource, facility, IP parsed safely via `trusted_proxy_ips`, correlation id)
-  to both a structured logger and the `phi_audit_log` table — visible to admins at `GET /api/admin/audit-log`.
+  to a structured logger and attempts a synchronous write to
+  `phi_audit_log`. FastAPI's audit-log route denies PHC admins access to
+  the system log.
   Patient free-text and vitals are never themselves logged — only coarse identifiers.
 - **Consent capture** (`IntakeForm.consent_captured`) is enforced
   server-side, not just as a UI gate — a submission without explicit
@@ -106,6 +115,36 @@ graph LR
   logged server-side only. The same discipline applies to the health-check
   endpoint's diagnostics path.
 
+## Patient text and external processors
+
+Set `EXTERNAL_PATIENT_TEXT_ENABLED=false` on **both** FastAPI and Edge to use
+local briefings and patient summaries even when provider keys are present.
+Restart services after changing settings. Gemini Developer API use is a
+separate, stricter gate: it is disabled by default and may only be enabled
+with `GEMINI_SYNTHETIC_DEV_ENABLED=true` when `ENVIRONMENT=development`, for
+explicitly synthetic development data. The code forces Gemini off in
+staging and production regardless of the flag or configured key. This gate
+covers briefing fallback and protocol Q&A. Google's published Gemini API
+terms prohibit clinical practice and medical-advice use; this development
+exception is not authorization for real patient data or clinical use. Voice
+transcription (Groq/Sarvam) is a separate data flow.
+
+| Purpose | External recipient when enabled | Data required by the prompt |
+|---|---|---|
+| Clinical briefing | Groq; Gemini fallback only in opted-in synthetic development | Age, sex, allow-listed symptom codes, vital signs, triage tier, confidence, risk signal and structured prior-visit information |
+| Patient summary | Groq | Language, urgency tier and fixed tier-specific explanation and actions |
+
+Briefings exclude names, locations, calendar dates of prior visits, and
+patient-entered narrative fields. The remaining data is still sensitive.
+A fallback may disclose the same context to another processor. Before real
+use, record the approved purpose, account, processing region, retention
+period, deletion procedure and training-use terms for **each** provider.
+Groq and Sarvam account-specific terms remain unverified; Gemini is
+restricted by code to synthetic development because of its published use
+restriction. Keep patient text local until the responsible organisation
+approves processor terms and the applicable consent process. A local
+fallback does not erase data already sent.
+
 ## Network and transport
 
 - **CORS** is restricted to an explicit allow-list (`settings.
@@ -135,7 +174,7 @@ graph LR
 ## Dependency management
 
 - Every remote GitHub Action in `.github/workflows/` is pinned to a full commit SHA. The `action-pins` pull-request job runs `tools/ci/check_action_pins.py` and fails if a mutable tag, branch, or short SHA is introduced.
-- The root `package.json` contains narrowly scoped pnpm overrides for the audited transitive versions of `brace-expansion`, `esbuild`, `fast-uri`, `nanoid`, and `postcss`; the committed lockfile is regenerated with the same pnpm major version used by CI. A fresh `pnpm audit` must report zero known npm advisories for the locked graph.
+- The root `package.json` contains narrowly scoped pnpm overrides for the audited transitive versions of `brace-expansion`, `esbuild`, `fast-uri`, `nanoid`, and `postcss`; the committed lockfile is regenerated with the same pnpm major version used by CI. Remaining `pnpm audit` advisories on transitive dev/build packages (`glob`, `minimatch`, `terser`) are tracked via Dependabot until semver-safe upstream releases land.
 - `.github/dependabot.yml` opens daily update PRs for pip/npm/GitHub
   Actions dependencies, targeting `dev`. The npm entry points at the repo
   root, so the single `pnpm-lock.yaml` there covers both `apps/web` and
@@ -146,12 +185,7 @@ graph LR
   bumping either requires retraining and committing new model artifacts in
   the same change (see `AGENTS.md` and `backend/app/ml/README.md`).
 - ML model loading performs SHA-256 content verification and optional HMAC deploy signature verification (`VITALNET_MODEL_SIGNING_KEY`).
-- CodeQL (GitHub Advanced Security) runs on every PR across Python,
-  JS/TypeScript, and GitHub Actions workflows. Suppress a reviewed/accepted
-  finding with an inline `# codeql[query-id]` comment on the exact flagged
-  line, with a rationale comment — see `docs/DECISIONS.md` §13 for the
-  correct (current) suppression syntax; the legacy `lgtm[query-id]` syntax
-  is silently ignored by GitHub's current default CodeQL setup.
+- This checkout has no tracked CodeQL workflow (matching `CONTRIBUTING.md`); Python (`pip-audit`, `ruff`) and Deno (`deno audit --lock=deno.lock`, `deno lint`) security/dependency checks run in CI workflows, and GitHub Advanced Security / Dependabot settings are managed in repository settings. If GitHub's external default CodeQL setup flags a line, suppress reviewed/accepted findings with an inline `# codeql[query-id]` comment on the exact flagged line with a rationale comment — see `docs/DECISIONS.md` §13 (`lgtm[query-id]` is ignored).
 - The frontend CycloneDX CLI used by the SBOM job is pinned to an exact package version rather than `latest`. The SBOM is retained as a build artifact and is not treated as clinical evidence.
 - **Software Bill of Materials (SBOM):** the `sbom` CI job (push-only)
   generates a CycloneDX SBOM for both the backend (`cyclonedx-py
@@ -160,6 +194,17 @@ graph LR
   chain transparency and a machine-readable dependency inventory for
   correlating against a future CVE disclosure. It's a diagnostic artifact,
   not a merge gate: it only fails if the SBOM tooling itself breaks.
+
+## Schema and request isolation
+
+FastAPI opens a separate Supabase client per caller and shares the HTTP
+transport for connection reuse. The caller's headers and cookies remain
+request-local. Startup checks call metadata-only anonymous contract RPCs
+(`workflow_contract_ready()`, `edge_contract_ready()`) without probing PHI
+tables. The operator preflight (`tools/release/edge_preflight.sql`) checks the
+broader schema, triggers, and least-privilege grants. See the
+[preproduction evidence](PREPRODUCTION_EVIDENCE.md) for the live metadata
+findings and the disposable recovery result.
 
 ## Data and artifact safety controls
 
@@ -181,11 +226,11 @@ graph LR
   banner-warned as never-for-production. Verify this remains true before
   ever pointing this codebase at a Supabase project that could become
   production.
-- **`case_attachments` and the SMS-fallback scaffolding have no live
-  endpoints** (`docs/DECISIONS.md` §11) — precisely because their
-  security-relevant decisions (an unauthenticated-by-JWT webhook's trust
-  model; photo storage/consent policy) haven't been made yet. Don't wire
-  either up without resolving those first.
+- **Emergency SMS and attachments**. The SMS gateway route implements an
+  authenticated ingress and limits facility assignment for user submissions.
+  Carrier delivery and live gateway configuration need environment-specific
+  acceptance. Attachments have a schema and erasure handling. Photo upload
+  and storage remain outside the current implementation.
 
 ## Security testing history
 

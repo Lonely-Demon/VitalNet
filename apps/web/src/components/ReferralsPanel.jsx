@@ -1,7 +1,7 @@
 // frontend/src/components/ReferralsPanel.jsx
 // Inter-facility referral workflow (FEATURES_ROADMAP §2.3) — outgoing and
 // incoming referrals for the calling doctor's facility (or all, for admin).
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useAuth } from '../store/authStore'
 import { useRealtimeReferrals } from '../hooks/useRealtimeReferrals'
 import { listReferrals, updateReferralStatus, updateFacilityCapacity } from '../lib/api'
@@ -37,8 +37,11 @@ export default function ReferralsPanel() {
   const facilityId = profile?.facility_id
   const [direction, setDirection] = useState('all')
   const [referrals, setReferrals] = useState([])
+  const [nextCursor, setNextCursor] = useState(null)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
+  const [pageError, setPageError] = useState(null)
   const [actioningId, setActioningId] = useState(null)
   const [copiedSbarId, setCopiedSbarId] = useState(null)
   const [editedSbar, setEditedSbar] = useState({})
@@ -60,20 +63,38 @@ export default function ReferralsPanel() {
     }
   }
 
-  const fetchReferrals = useCallback(async () => {
+  // Ignore stale requests when a direction change or realtime refresh wins.
+  const revision = useRef(0)
+  const fetchReferrals = useCallback(async (cursor = null) => {
+    const request = ++revision.current
+    if (!cursor) setError(null)
+    setPageError(null)
+    setLoadingMore(Boolean(cursor))
     try {
-      const data = await listReferrals({ direction })
-      setReferrals(data.referrals || [])
+      const data = await listReferrals({ direction, cursor })
+      if (request !== revision.current) return
+      const page = data.referrals || []
+      setReferrals(current => cursor ? [...current, ...page] : page)
+      setNextCursor(data.nextCursor || null)
     } catch (e) {
-      setError(e.message)
+      if (request === revision.current) {
+        if (cursor) setPageError(e.message)
+        else setError(e.message)
+      }
     } finally {
-      setLoading(false)
+      if (request === revision.current) {
+        setLoading(false)
+        setLoadingMore(false)
+      }
     }
   }, [direction])
 
   useEffect(() => {
     setLoading(true)
+    setNextCursor(null)
+    setReferrals([])
     fetchReferrals()
+    return () => { revision.current++ }
   }, [fetchReferrals])
 
   useRealtimeReferrals({
@@ -237,6 +258,26 @@ export default function ReferralsPanel() {
               </div>
             )
           })}
+        </div>
+      )}
+      {pageError && (
+        <div role="alert" className="mt-4 bg-emergency/10 border border-emergency/30 rounded-lg px-4 py-3 text-emergency text-sm flex items-center justify-between gap-3">
+          <span>{pageError}</span>
+          <button
+            type="button"
+            onClick={() => fetchReferrals(nextCursor)}
+            className="underline font-semibold shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+      {nextCursor && (
+        <div className="pt-4 text-center">
+          <button type="button" onClick={() => fetchReferrals(nextCursor)} disabled={loadingMore}
+            className="rounded-pill border border-leaf/40 bg-surface2 px-4 py-2 text-sm text-forest disabled:opacity-50">
+            {loadingMore ? 'Loading…' : 'Load older referrals'}
+          </button>
         </div>
       )}
     </div>

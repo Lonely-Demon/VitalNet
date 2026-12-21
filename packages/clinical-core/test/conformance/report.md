@@ -1,6 +1,6 @@
 # Hybrid-mode conformance report
 
-Generated from 2000 synthetic patients (backend/scripts/export_conformance_patients.py, seed 20260711).
+Generated from 2000 synthetic patients (tools/training/export_conformance_patients.py, seed 20260711).
 Each was labeled by Python's `predict_triage` (production, pre-migration) and replayed through
 clinical-core's `triage()` in `hybrid` mode (safety-net override -> trained model -> NEWS2 floor —
 the same order as the Python path).

@@ -5,7 +5,7 @@
     "jose": "npm:jose@^5.9.0",
     "@supabase/supabase-js": "npm:@supabase/supabase-js@^2.45.0",
     "@std/assert": "jsr:@std/assert@^1.0.0",
-    "zod": "npm:zod@^4.3.6",
+    "zod": "npm:zod@^4.6.6",
     "web-push": "npm:web-push@^3.6.7",
     "@vitalnet/clinical-core": "../../../../../packages/clinical-core/dist/index.js"
   },

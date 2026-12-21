@@ -27,10 +27,10 @@ from app.api.routes.protocol_routes import (
 )
 
 
-from jose import jwt as _jwt
+import jwt as _jwt
 
 _FAKE_TOKEN = _jwt.encode(
-    {"sub": "test", "role": "authenticated"}, "secret", algorithm="HS256"
+    {"sub": "test", "role": "authenticated"}, "synthetic-fixture-only-32-byte-secret", algorithm="HS256"
 )
 _AUTH_HEADER = f"Bearer {_FAKE_TOKEN}"
 

@@ -17,8 +17,10 @@ export interface Config {
   revocationRecheckSeconds: number;
   csrfToken: string;
   // ── Phase 4 (Tranche B) additions ──────────────────────────────────────
+  externalPatientTextEnabled?: boolean;
   groqApiKey: string;
   geminiApiKey: string;
+  geminiSyntheticDevEnabled?: boolean;
   sarvamApiKey: string;
   vapidPublicKey: string;
   vapidPrivateKey: string;
@@ -50,20 +52,29 @@ let cached: Config | null = null;
  * mid-invocation, and re-reading on every request is pointless work. */
 export function getConfig(): Config {
   if (cached) return cached;
-  const environment = env("ENVIRONMENT") || "development";
+  const rawEnvironment = env("ENVIRONMENT");
+  // Unset or unrecognized deployment labels fail closed as production so
+  // dev-only CORS origins, disabled HSTS, or dev-only providers cannot be
+  // enabled by omission.
+  const environment =
+    rawEnvironment === "development" || rawEnvironment === "staging" || rawEnvironment === "production"
+      ? rawEnvironment
+      : "production";
   cached = {
     supabaseUrl: env("SUPABASE_URL"),
     supabaseAnonKey: env("SUPABASE_ANON_KEY"),
     supabaseJwtSecret: env("SUPABASE_JWT_SECRET"),
     supabaseServiceRoleKey: env("SUPABASE_SERVICE_ROLE_KEY"),
-    environment: environment === "staging" || environment === "production" ? environment : "development",
+    environment,
     corsAllowedOrigins: env("CORS_ALLOWED_ORIGINS"),
     frontendUrl: env("FRONTEND_URL"),
     jwtLocalVerification: envBool("JWT_LOCAL_VERIFICATION", true),
     revocationRecheckSeconds: envInt("REVOCATION_RECHECK_SECONDS", 300),
     csrfToken: env("CSRF_TOKEN") || "vitalnet-spa",
+    externalPatientTextEnabled: envBool("EXTERNAL_PATIENT_TEXT_ENABLED", false),
     groqApiKey: env("GROQ_API_KEY"),
     geminiApiKey: env("GEMINI_API_KEY"),
+    geminiSyntheticDevEnabled: rawEnvironment === "development" && envBool("GEMINI_SYNTHETIC_DEV_ENABLED", false),
     sarvamApiKey: env("SARVAM_API_KEY"),
     vapidPublicKey: env("VAPID_PUBLIC_KEY"),
     vapidPrivateKey: env("VAPID_PRIVATE_KEY"),
@@ -77,6 +88,11 @@ export function getConfig(): Config {
 /** Test-only: force-inject a config so tests don't depend on real env vars. */
 export function _setConfigForTest(next: Config): void {
   cached = next;
+}
+
+/** Test-only: clear cached config so subsequent getConfig() re-reads Deno.env. */
+export function _resetConfigForTest(): void {
+  cached = null;
 }
 
 export function allowedOrigins(config: Config): string[] {

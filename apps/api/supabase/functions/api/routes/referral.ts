@@ -12,7 +12,21 @@ import type { AppEnv } from "../_shared/types.ts";
 
 export const referral = new Hono<AppEnv>();
 
-export const SBAR_VERSION = "sbar.v1";
+export const SBAR_VERSION = "sbar.v2";
+
+export function assertReferralCapacityConfirmation(
+  currentCapacity: string | null,
+  capacityStatusSeen: unknown,
+  confirmed: boolean,
+): void {
+  const current = currentCapacity ?? "limited";
+  if (capacityStatusSeen !== undefined && capacityStatusSeen !== current) {
+    throw new HttpError(409, "Receiving facility capacity changed; refresh facilities and confirm again");
+  }
+  if (current === "full" && !(capacityStatusSeen === "full" && confirmed)) {
+    throw new HttpError(409, "Receiving facility is full; explicit confirmation required");
+  }
+}
 
 // Forward-only state machine; 'cancelled' is reachable from any active state.
 const ALLOWED_TRANSITIONS: Record<string, Set<string>> = {
@@ -38,13 +52,14 @@ function sbarValue(val: unknown, fallback = "Not recorded"): string {
 
 function sbarVitals(caseRow: Record<string, unknown>): string {
   const values: string[] = [];
-  if (
-    caseRow.bp_systolic !== null && caseRow.bp_systolic !== undefined &&
-    caseRow.bp_diastolic !== null && caseRow.bp_diastolic !== undefined
-  ) {
+  const systolic = caseRow.bp_systolic;
+  const diastolic = caseRow.bp_diastolic;
+  if (systolic !== null && systolic !== undefined && diastolic !== null && diastolic !== undefined) {
     values.push(`BP ${caseRow.bp_systolic}/${caseRow.bp_diastolic} mmHg`);
-  } else if (caseRow.bp_systolic !== null && caseRow.bp_systolic !== undefined) {
-    values.push(`BP ${caseRow.bp_systolic} mmHg`);
+  } else if (systolic !== null && systolic !== undefined) {
+    values.push(`BP systolic ${systolic} mmHg`);
+  } else if (diastolic !== null && diastolic !== undefined) {
+    values.push(`BP diastolic ${diastolic} mmHg`);
   }
   if (caseRow.spo2 !== null && caseRow.spo2 !== undefined) {
     values.push(`SpO₂ ${caseRow.spo2} %`);
@@ -125,7 +140,7 @@ referral.get("/api/facilities", rateLimit(60, 60), requireRole("doctor", "admin"
   const { data: openCounts, error: countsError } = await db.rpc("fn_open_case_counts", {});
   if (countsError) {
     console.warn("Open case counts query failed:", countsError);
-    throw new HttpError(502, "Facilities query failed — try again");
+    throw new HttpError(502, "Facility load data unavailable — try again");
   }
 
   let callerDistrict: string | null = null;
@@ -236,6 +251,14 @@ referral.post("/api/cases/:case_id/refer", rateLimit(20, 60), requireRole("docto
   if (urgency !== "ROUTINE" && urgency !== "URGENT" && urgency !== "EMERGENCY") {
     throw new HttpError(400, "Urgency must be ROUTINE, URGENT, or EMERGENCY");
   }
+  const capacityStatusSeen = body.capacity_status_seen;
+  if (
+    capacityStatusSeen !== undefined && capacityStatusSeen !== "available" && capacityStatusSeen !== "limited" &&
+    capacityStatusSeen !== "full"
+  ) {
+    throw new HttpError(400, "capacity_status_seen must be available, limited, or full");
+  }
+  const confirmFullCapacity = body.confirm_full_capacity === true;
 
   const db = getSupabaseForUser(user.token);
   const { data: rawCase, error: caseErr } = await db
@@ -266,14 +289,26 @@ referral.post("/api/cases/:case_id/refer", rateLimit(20, 60), requireRole("docto
     throw new HttpError(400, "Cannot refer a case to its own facility");
   }
 
+  const { data: destination, error: destinationError } = await db
+    .from("facilities")
+    .select("id, is_active, capacity_status")
+    .eq("id", receivingFacilityUuid)
+    .maybeSingle();
+  if (destinationError) throw new HttpError(502, "Could not verify receiving facility — try again");
+  if (!destination) throw new HttpError(404, "Receiving facility not found");
+  if (!destination.is_active) throw new HttpError(409, "Receiving facility is inactive");
+  assertReferralCapacityConfirmation(destination.capacity_status, capacityStatusSeen, confirmFullCapacity);
+
   // Deduplicate active referrals (BUG-36)
   try {
-    const { data: existingActive } = await db
+    const { data: existingActive, error: activeErr } = await db
       .from("referrals")
       .select("id, status")
       .eq("case_id", caseUuid)
       .in("status", ["pending", "acknowledged", "patient_arrived"])
       .limit(1);
+
+    if (activeErr) throw new Error("active referral lookup failed");
 
     if (existingActive && existingActive.length > 0) {
       const activeRef = existingActive[0]!;
@@ -285,6 +320,7 @@ referral.post("/api/cases/:case_id/refer", rateLimit(20, 60), requireRole("docto
   } catch (e) {
     if (e instanceof HttpError) throw e;
     console.warn("Could not query existing active referrals:", e);
+    throw new HttpError(503, "Could not verify active referrals; retry");
   }
 
   const sbarDraft = buildSbar(caseRow as unknown as Record<string, unknown>, { reason, urgency });
@@ -306,6 +342,7 @@ referral.post("/api/cases/:case_id/refer", rateLimit(20, 60), requireRole("docto
 
   if (insertErr || !inserted) {
     console.warn("Failed to create referral:", insertErr);
+    if (insertErr?.code === "23505") throw new HttpError(409, "An active referral already exists for this case");
     throw new HttpError(500, "Failed to create referral");
   }
 
@@ -330,16 +367,50 @@ type Direction = "outgoing" | "incoming" | "all";
 referral.get("/api/referrals", rateLimit(60, 60), requireRole("doctor", "admin"), async (c) => {
   const user = c.get("user");
   const directionParam = c.req.query("direction") ?? "all";
-  const direction: Direction = directionParam === "outgoing" || directionParam === "incoming" ? directionParam : "all";
+  if (directionParam !== "all" && directionParam !== "outgoing" && directionParam !== "incoming") {
+    throw new HttpError(422, "direction must be all, outgoing, or incoming");
+  }
+  const direction: Direction = directionParam;
+  const limitParam = Number(c.req.query("limit") ?? "50");
+  if (!Number.isInteger(limitParam) || limitParam < 1 || limitParam > 100) {
+    throw new HttpError(422, "limit must be between 1 and 100");
+  }
+  const beforeCreatedAt = c.req.query("before_created_at");
+  const beforeId = c.req.query("before_id");
+  if ((beforeCreatedAt !== undefined || beforeId !== undefined) && (!beforeCreatedAt || !beforeId)) {
+    throw new HttpError(422, "before_created_at and before_id must be provided together");
+  }
+  let canonicalBeforeCreatedAt: string | undefined;
+  let canonicalBeforeId: string | undefined;
+  if (beforeCreatedAt && beforeId) {
+    const parsedTime = new Date(beforeCreatedAt);
+    if (
+      !Number.isFinite(parsedTime.getTime()) ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/i.test(beforeCreatedAt)
+    ) {
+      throw new HttpError(422, "Invalid referral cursor");
+    }
+    // Date.toISOString would truncate Postgres microseconds, skipping rows.
+    canonicalBeforeCreatedAt = beforeCreatedAt;
+    try {
+      canonicalBeforeId = parseUuid(beforeId, "before_id");
+    } catch {
+      throw new HttpError(422, "Invalid referral cursor");
+    }
+  }
 
   if (user.resolvedRole !== "admin" && !user.resolvedFacilityId) {
-    return c.json({ referrals: [] });
+    return c.json({ referrals: [], hasMore: false, nextCursor: null });
   }
 
   const db = getSupabaseForUser(user.token);
-  let query = db.from("referrals").select(REFERRAL_SELECT_COLUMNS).order("created_at", { ascending: false }).limit(
-    200,
-  );
+  let query = db.from("referrals").select(REFERRAL_SELECT_COLUMNS)
+    .order("created_at", { ascending: false }).order("id", { ascending: false }).limit(limitParam + 1);
+  if (canonicalBeforeCreatedAt && canonicalBeforeId) {
+    query = query.or(
+      `created_at.lt.${canonicalBeforeCreatedAt},and(created_at.eq.${canonicalBeforeCreatedAt},id.lt.${canonicalBeforeId})`,
+    );
+  }
 
   if (user.resolvedRole !== "admin") {
     const facilityId = user.resolvedFacilityId;
@@ -352,13 +423,18 @@ referral.get("/api/referrals", rateLimit(60, 60), requireRole("doctor", "admin")
     }
   }
 
-  const { data, error } = await query;
+  const { data, error } = await query.returns<Array<{ id: string; created_at: string }>>();
   if (error) {
     console.warn("List referrals query failed:", error);
     throw new HttpError(502, "Referrals query failed — try again");
   }
 
-  return c.json({ referrals: data ?? [] });
+  const rows = data ?? [];
+  const hasMore = rows.length > limitParam;
+  const referrals = rows.slice(0, limitParam);
+  const last = referrals.at(-1);
+  const nextCursor = hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null;
+  return c.json({ referrals, hasMore, nextCursor });
 });
 
 // ── Advance referral status ────────────────────────────────────────────────────
@@ -414,22 +490,7 @@ referral.patch(
       throw new HttpError(409, "Referral was modified concurrently. Please retry.");
     }
 
-    // ADR §53: Automated post-discharge follow-up task generation
-    // When receiving hospital doctor marks referral as completed, schedule
-    // 48-hour follow-up task for the originating community worker.
-    if (body.status === "completed" && row.case_id) {
-      try {
-        const { error: rpcErr } = await db.rpc("fn_mark_referral_followup_due", {
-          p_case_id: row.case_id,
-          p_referral_id: referralUuid,
-        });
-        if (rpcErr) {
-          console.warn("Could not execute fn_mark_referral_followup_due RPC:", rpcErr);
-        }
-      } catch (e) {
-        console.warn("Could not execute fn_mark_referral_followup_due RPC:", e);
-      }
-    }
+    // Phase 55 DB trigger schedules follow-up in this same transaction.
 
     await logPhiAccess({
       eventType: AuditEventType.PHI_UPDATE,

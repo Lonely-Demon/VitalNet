@@ -35,15 +35,23 @@ export function useDraftSave(ownerId) {
     const effectiveOwner = overrideOwnerId || ownerId
     const effectiveKey = effectiveOwner ? `draft-${effectiveOwner}` : null
     if (!effectiveKey) return null
+    let draft
     try {
       const db = await getOfflineDB()
-      const draft = await db.get(STORE, effectiveKey)
-      if (draft && Date.now() - draft.savedAt < DRAFT_TTL_MS) {
-        const decrypted = await decryptOutboxPayload(draft.formData, effectiveOwner, effectiveKey)
-        return decrypted
-      }
+      draft = await db.get(STORE, effectiveKey)
     } catch (e) {
-      console.warn('[VitalNet] Failed to load/decrypt draft', e)
+      console.warn('[VitalNet] Draft storage unavailable', e)
+      throw new Error('DRAFT_STORAGE_UNAVAILABLE')
+    }
+    if (draft && Date.now() - draft.savedAt < DRAFT_TTL_MS) {
+      try {
+        const decrypted = await decryptOutboxPayload(draft.formData, effectiveOwner, effectiveKey)
+        if (decrypted == null) throw new Error('Draft decryption returned no data')
+        return decrypted
+      } catch (e) {
+        console.warn('[VitalNet] Failed to load/decrypt draft', e)
+        throw new Error('DRAFT_UNREADABLE')
+      }
     }
     return null
   }, [ownerId])

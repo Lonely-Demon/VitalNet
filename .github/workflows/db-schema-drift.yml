@@ -34,6 +34,12 @@ on:
       - "backend/supabase/schema_snapshot.sql"
       - "backend/supabase/ci_stubs.sql"
       - "backend/supabase/ci_rls_regression_check.sql"
+      - "backend/supabase/ci_referral_check.sql"
+      - "backend/supabase/ci_continuity_check.sql"
+      - "backend/supabase/workflow_preflight.sql"
+      - "backend/tests/sql/**"
+      - "tools/release/**"
+      - ".github/workflows/db-schema-drift.yml"
   schedule:
     - cron: "23 5 * * 1" # weekly, Monday
   workflow_dispatch: {}
@@ -87,18 +93,63 @@ jobs:
             phase=$(basename "$f" | grep -oP '^phase\K[0-9]+')
             if [ "$phase" -gt "$baseline" ]; then
               echo "Applying $f ..."
-              psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$f"
+              # Phase 44 invokes the protected fingerprint function. Simulate
+              # its service claim only in this disposable migration session.
+              args=()
+              if [ "$phase" -eq 44 ]; then
+                args=(-c "SET request.jwt.claims = '{\"role\":\"service_role\"}'")
+              fi
+              psql "$DB_URL" -v ON_ERROR_STOP=1 "${args[@]}" -f "$f"
               applied=$((applied + 1))
             fi
           done < <(printf '%s\0' backend/supabase/migrations/phase*.sql | sort -zV)
           echo "Applied $applied migration(s) beyond the snapshot baseline."
 
+      - name: Require the same workflow prerequisites as staging
+        run: |
+          set -euo pipefail
+          missing=$(psql "$DB_URL" -X -v ON_ERROR_STOP=1 -qAt -f backend/supabase/workflow_preflight.sql)
+          if [ -n "$missing" ]; then
+            printf 'Missing workflow prerequisites:\n%s\n' "$missing"
+            exit 1
+          fi
+
       - name: Functional RLS regression check
         run: psql "$DB_URL" -v ON_ERROR_STOP=1 -f backend/supabase/ci_rls_regression_check.sql
 
+      - name: Check referral workflow with restricted roles
+        run: psql "$DB_URL" -v ON_ERROR_STOP=1 -f backend/supabase/ci_referral_check.sql
+
+      - name: Check submitter continuity and atomic erasure
+        run: psql "$DB_URL" -v ON_ERROR_STOP=1 -f backend/supabase/ci_continuity_check.sql
+
+      - name: Check anonymous Edge readiness contract
+        run: |
+          ready=$(psql "$DB_URL" -X -v ON_ERROR_STOP=1 -qAt -c 'SET ROLE anon' -c 'SELECT public.edge_contract_ready()')
+          test "$ready" = t
+
+      - name: Run Edge database preflight script
+        run: psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f tools/release/edge_preflight.sql
+
+      - name: Run SQL regression and negative contract checks
+        run: |
+          set -euo pipefail
+          for f in \
+            backend/tests/sql/pr192_escalation_trigger.sql \
+            backend/tests/sql/pr192_followup_preservation.sql \
+            backend/tests/sql/pr192_referral_dedup_and_insert_guard.sql \
+            backend/tests/sql/pr194_get_user_role_grant.sql \
+            backend/tests/sql/pr194_promotion_ownership.sql \
+            backend/tests/sql/pr194_edge_contract_negative.sql \
+            backend/tests/sql/pr193_edge_preflight_negative.sql
+          do
+            echo "Running $f ..."
+            psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$f"
+          done
+
       - name: Compute replayed schema fingerprint
         run: |
-          replay_fp=$(psql "$DB_URL" -t -A -c "SELECT fn_schema_fingerprint();")
+          replay_fp=$(psql "$DB_URL" -v ON_ERROR_STOP=1 -qAt -c "SET request.jwt.claims = '{\"role\":\"service_role\"}'" -c "SELECT fn_schema_fingerprint();")
           echo "Replayed migration schema fingerprint: $replay_fp"
 
   live-schema-fingerprint:
@@ -112,32 +163,24 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           EXPECTED_FINGERPRINT: ${{ vars.EXPECTED_SCHEMA_FINGERPRINT }}
         run: |
+          set -euo pipefail
           if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SERVICE_ROLE_KEY" ]; then
-            echo "SUPABASE_URL/SUPABASE_SERVICE_ROLE_KEY repo secrets not set — skipping (nothing to compare yet)."
-            exit 0
+            echo "::error::Live schema drift check is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY repository secrets before relying on weekly drift detection."
+            exit 1
           fi
-          response=$(curl -s --max-time 20 -X POST \
+          if [[ ! "$EXPECTED_FINGERPRINT" =~ ^[0-9a-f]{32}$ ]]; then
+            echo "::error::Configure EXPECTED_SCHEMA_FINGERPRINT from a reviewed baseline."
+            exit 1
+          fi
+          # Never echo arbitrary HTTP bodies or export policy definitions to CI logs.
+          live_fp=$(curl --fail --silent --show-error --max-time 20 -X POST \
             "$SUPABASE_URL/rest/v1/rpc/fn_schema_fingerprint" \
             -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
             -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-            -H "Content-Type: application/json")
-          echo "Live fingerprint response: $response"
-          live_fp=$(echo "$response" | tr -d '"')
-
-          if [ -z "$EXPECTED_FINGERPRINT" ]; then
-            echo "::warning::vars.EXPECTED_SCHEMA_FINGERPRINT is not set yet. Current live fingerprint is: $live_fp — set this as a repository variable (Settings > Secrets and variables > Actions > Variables) once the schema is in a known-good state, so future runs can detect drift from it."
-            exit 0
-          fi
-
+            -H "Content-Type: application/json" --data '{}' |
+            jq -er 'select(type == "string" and test("^[0-9a-f]{32}$"))')
           if [ "$live_fp" != "$EXPECTED_FINGERPRINT" ]; then
-            echo "::error::Live schema fingerprint ($live_fp) does not match the expected value ($EXPECTED_FINGERPRINT) — the database has changed outside a tracked migration."
-            echo "Attempting to query live policy list for drift diagnostics..."
-            policies_response=$(curl -s --max-time 20 -X POST \
-              "$SUPABASE_URL/rest/v1/rpc/fn_list_policies" \
-              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
-              -H "Content-Type: application/json" || true)
-            echo "Live policy listing: $policies_response"
+            echo "::error::Live schema differs from the reviewed baseline. Investigate drift privately before changing the expected fingerprint."
             exit 1
           fi
           echo "Live fingerprint matches the expected value."

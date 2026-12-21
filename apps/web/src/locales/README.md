@@ -28,3 +28,12 @@ pilot-approval state for each locale. Hindi and Tamil must remain
 reviewer completes a matched source-to-translation review. The language controls
 surface this status to prevent draft text being mistaken for approved clinical
 localization.
+
+From the repository root, run `python tools/ci/review_locale.py hi > hi-review.csv`
+(or substitute `ta`) to export paired strings, including arrays. The digest
+printed on stderr covers both exact files. After qualified review of the
+final pair, record that digest as `reviewSha256`, status `reviewed`, actual
+review metadata and approval in the manifest. Update the draft-status test
+with that review. Run `python tools/ci/review_locale.py hi --check` before
+relying on a locale. This checks evidence freshness and interpolation parity,
+not the quality or authenticity of human approval.

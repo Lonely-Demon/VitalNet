@@ -43,7 +43,7 @@ from typing import Optional
 from fastapi import HTTPException
 import httpx
 from supabase import Client, create_client
-from supabase.lib.client_options import ClientOptions
+from supabase.lib.client_options import SyncClientOptions
 
 from app.core.config import settings
 
@@ -51,6 +51,7 @@ from app.core.config import settings
 supabase_anon: Client = create_client(
     settings.supabase_url,
     settings.supabase_anon_key,
+    options=SyncClientOptions(httpx_client=httpx.Client(timeout=10)),
 )
 
 # Shared persistent HTTP connection pool transport to prevent TCP/TLS socket exhaustion under load (BUG-43)
@@ -67,9 +68,18 @@ def get_supabase_for_user(raw_token: str) -> Client:
     avoid TLS re-handshakes on every request while maintaining thread/request
     isolation.
     """
-    client = create_client(settings.supabase_url, settings.supabase_anon_key)
+    # Share only the connection pool. Each request owns its headers and cookies.
+    # Pass the transport at construction so proxy mounts cannot bypass the pool.
+    client = create_client(
+        settings.supabase_url,
+        settings.supabase_anon_key,
+        options=SyncClientOptions(
+            httpx_client=httpx.Client(transport=_shared_transport, timeout=10),
+            auto_refresh_token=False,
+            persist_session=False,
+        ),
+    )
     client.postgrest.auth(raw_token)
-    client.postgrest.session._transport = _shared_transport
     return client
 
 
@@ -78,7 +88,11 @@ def get_supabase_for_user(raw_token: str) -> Client:
 supabase_admin: Client = create_client(
     settings.supabase_url,
     settings.supabase_service_role_key,
-    options=ClientOptions(auto_refresh_token=False, persist_session=False),
+    options=SyncClientOptions(
+        httpx_client=httpx.Client(timeout=10),
+        auto_refresh_token=False,
+        persist_session=False,
+    ),
 )
 
 
@@ -113,18 +127,20 @@ def extract_bearer_token(authorization: Optional[str]) -> str:
     return token
 
 
+# Validate workflow and schema contracts via metadata-only anonymous RPCs
+# (phases 56 and 58) without issuing PostgREST SELECT probes on PHI tables.
 def validate_schema_compatibility() -> None:
-    """
-    Startup gate: verify the tables this app depends on actually exist and are
-    queryable, so a schema drift or un-run migration fails fast at boot instead
-    of surfacing as a confusing 500 on a patient's first request. Queries just
-    one row per table (empty tables pass).
-    """
-    tables_to_check = ["facilities", "profiles", "case_records"]
-    for table in tables_to_check:
-        try:
-            supabase_anon.table(table).select("id").limit(1).execute()
-        except Exception as e:
-            raise RuntimeError(
-                f"Database schema compatibility check failed for table '{table}': {e}"
-            )
+    """Fail before serving requests if workflow or Edge schema contracts are unavailable."""
+    try:
+        workflow_ready = supabase_anon.rpc("workflow_contract_ready", {}).execute().data
+    except Exception as exc:
+        raise RuntimeError("Workflow contract unavailable. Apply migrations through phase 56.") from exc
+    if workflow_ready is not True:
+        raise RuntimeError("Referral trigger, unique index or capacity RPC missing. Check phases 28, 55 and 56.")
+
+    try:
+        edge_ready = supabase_anon.rpc("edge_contract_ready", {}).execute().data
+    except Exception as exc:
+        raise RuntimeError("Edge schema contract unavailable. Apply migrations through phase 58.") from exc
+    if edge_ready is not True:
+        raise RuntimeError("Schema contract check failed. Check phases 57 and 58.")

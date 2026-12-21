@@ -5,10 +5,10 @@ import os
 from unittest.mock import MagicMock, patch
 from fastapi import HTTPException
 from fastapi.routing import APIRoute
-from jose import jwt as _jwt
+import jwt as _jwt
 from starlette.requests import Request
 
-_fake_key = _jwt.encode({"role": "anon"}, "x", algorithm="HS256")
+_fake_key = _jwt.encode({"role": "anon"}, "synthetic-fixture-only-32-byte-secret", algorithm="HS256")
 os.environ.setdefault("SUPABASE_URL", "https://testproj.supabase.co")
 os.environ.setdefault("SUPABASE_ANON_KEY", _fake_key)
 os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", _fake_key)

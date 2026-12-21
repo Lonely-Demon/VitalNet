@@ -1,11 +1,3 @@
-// Ported from app/api/routes/cases.py — the full case surface, INCLUDING
-// the Round 6 rebuild plan's centerpiece: POST /api/submit now computes
-// triage_level via @vitalnet/clinical-core's triage() in "rules_first"
-// mode instead of the Python backend's ML-authoritative predict_triage().
-// The rules engine (packages/clinical-core/src/rules/engine.ts) is the
-// SOLE source of triage_level; the advisory tree model (bundled via
-// _shared/model.ts) only ever contributes model_tier/model_agreed —
-// see triage.ts's module header for the full design rationale.
 import { Hono } from "hono";
 import { z } from "zod";
 // @deno-types="../../../../../../packages/clinical-core/dist/index.d.ts"
@@ -16,7 +8,6 @@ import {
   PATIENT_KEY_RE,
   stripControlChars,
   type Symptom,
-  triage,
 } from "@vitalnet/clinical-core";
 import { type AuthedUser, getCurrentUser, requireRole } from "../_shared/auth.ts";
 import { getConfig } from "../_shared/config.ts";
@@ -38,15 +29,16 @@ import {
 } from "../_shared/cases.ts";
 import { generateBriefing, generatePatientSummary } from "../_shared/llm.ts";
 import { pushEmergencyAlert } from "../_shared/webpush.ts";
-import { FEATURE_NAMES, TRIAGE_TREES } from "../_shared/model.ts";
+import { classifySubmission, TRIAGE_MODEL_VERSION } from "../_shared/model.ts";
 import { buildPaediatricAdvisory } from "../_shared/paediatric.ts";
 import type { AppEnv } from "../_shared/types.ts";
 
-export const cases = new Hono<AppEnv>();
+type CaseEnv = AppEnv & { Variables: { intake: ReturnType<typeof intakeFormSchema.parse> } };
+export const cases = new Hono<CaseEnv>();
 
 cases.onError((err, c) => {
   if (err instanceof HttpError) {
-    return c.json({ detail: err.message }, err.status as 400 | 401 | 403 | 404 | 429 | 500);
+    return c.json({ detail: err.message }, err.status as 400 | 401 | 403 | 404 | 409 | 429 | 500 | 503);
   }
   return c.json({ detail: "Internal Server Error" }, 500);
 });
@@ -67,13 +59,6 @@ interface MyCaseRow {
   created_at: string;
   [key: string]: unknown;
 }
-
-// Identifies which DECISION SYSTEM produced triage_level, not a model
-// checkpoint — the column predates the rules-first flip, when it tracked
-// the ML classifier's pickle version. The advisory model's own version (if
-// one ran) is separately visible via model_tier being non-null plus
-// features_config.json's model_version.
-const TRIAGE_MODEL_VERSION = "clinical-core/rules_first";
 
 /** Fire a promise without blocking the response. Uses Supabase Edge
  * Runtime's waitUntil() when available (keeps the isolate alive until the
@@ -159,15 +144,29 @@ async function checkDeteriorationPattern(
   return { alert: Boolean(row.has_pattern), visitCount: row.visit_count ?? null };
 }
 
+function buildStubPromotionPayload(
+  record: Record<string, unknown>,
+): Record<string, unknown> {
+  // Exclude immutables and generated columns from update payload (BUG-02, BUG-52)
+  const updatePayload: Record<string, unknown> = {};
+  const immutables = new Set(["id", "client_id", "submitted_by", "facility_id", "triage_priority"]);
+  for (const [k, v] of Object.entries(record)) {
+    if (!immutables.has(k)) {
+      updatePayload[k] = v;
+    }
+  }
+  updatePayload.is_sms_stub = false;
+  updatePayload.updated_at = new Date().toISOString();
+  return updatePayload;
+}
+
 // ── Submit Case ────────────────────────────────────────────────────────────
 
 cases.post(
   "/api/submit",
   rateLimit(20, 60),
   requireRole("asha_worker", "admin"),
-  idempotent("case.submit"),
-  async (c) => {
-    const user = c.get("user");
+  async (c, next) => {
     const rawBody = await readJsonBody(c);
     const parsed = intakeFormSchema.safeParse(rawBody);
     if (!parsed.success) {
@@ -175,8 +174,23 @@ cases.post(
       for (const issue of parsed.error.issues) errors[issue.path.join(".")] = issue.message;
       throw new HttpError(400, JSON.stringify({ detail: "Validation failed", errors }));
     }
-    const form = parsed.data;
-
+    // The outbox treats any successful replay as confirmation of this
+    // case. Match both identifiers before looking up a stored response.
+    const eventId = c.req.header("X-Event-Id");
+    if (eventId) {
+      const id = parseUuid(eventId, "X-Event-Id");
+      if (parsed.data.client_id && parsed.data.client_id.toLowerCase() !== id) {
+        throw new HttpError(400, "X-Event-Id must match client_id");
+      }
+      parsed.data.client_id = id;
+    }
+    c.set("intake", parsed.data);
+    await next();
+  },
+  idempotent("case.submit"),
+  async (c) => {
+    const form = c.get("intake");
+    const user = c.get("user");
     const role = user.resolvedRole;
     const facilityId = user.resolvedFacilityId;
     if (role === "asha_worker" && !facilityId) {
@@ -197,9 +211,9 @@ cases.post(
         ? sanitizeMedicalText(form.current_medications, 500) ?? form.current_medications
         : form.current_medications;
 
-      // Step 1: rules-first triage (always runs — LLM-independent, network-independent).
+      // Keep the same safety-net, model and NEWS2 ordering as the PWA.
       // Forward age_months so PALS pediatric rules accurately resolve fractional years (BUG-03).
-      const result = triage(
+      const { result, lowConfidence } = classifySubmission(
         {
           patient_age: form.patient_age,
           age_months: form.age_months ?? null,
@@ -217,12 +231,10 @@ cases.post(
           known_conditions: knownConditions ?? null,
           current_medications: currentMedications ?? null,
         },
-        { mode: "rules_first", trees: TRIAGE_TREES, featureNames: FEATURE_NAMES },
       );
 
-      const riskDriver = formatRiskDriver(result.tier, result.firedRules);
+      const riskDriver = formatRiskDriver(result.tier, result.firedRules, result.model?.topFactors[0]?.feature);
       const triageConfidence = result.model?.confidence ?? 1.0;
-      const lowConfidence = result.model?.lowConfidence ?? false;
 
       const rawToken = extractBearerToken(c.req.header("authorization"));
       const db = getSupabaseForUser(rawToken);
@@ -333,20 +345,20 @@ cases.post(
         contraindication_flags: result.contraindicationFlags ?? [],
         deterioration_alert: deteriorationAlert,
         deterioration_visit_count: deteriorationVisitCount,
-        llm_status: briefing.llm_status ?? "generated",
+        llm_status: briefing.llm_status === "fallback" ? "fallback" : "generated",
         needs_review: computeNeedsReview({
           llmNeedsReview: Boolean(briefing.needs_review),
           humanReviewRequested: form.human_review_requested,
           hasContraindicationFlags: Boolean(result.contraindicationFlags && result.contraindicationFlags.length > 0),
           deteriorationAlert,
-          modelAgreed: result.modelAgreed,
+          // Hybrid records the raw model vs. floor delta for audit only.
+          modelAgreed: undefined,
         }),
         briefing,
         llm_model_used: briefing._model_used ?? "unknown",
         created_offline: form.created_offline,
         client_submitted_at: form.client_submitted_at ?? null,
-        // Advisory ML output (phase29_events_and_advisory_model.sql) —
-        // additive, never influences triage_level above.
+        // The raw model may differ from the final tier after the NEWS2 floor.
         model_tier: result.model?.tier ?? null,
         rules_fired: result.firedRules ?? [],
         model_agreed: result.modelAgreed ?? null,
@@ -367,95 +379,144 @@ cases.post(
       let response: Record<string, unknown>;
       let isNewOrPromoted = false;
 
-      if (existingRow && existingRow.is_sms_stub) {
-        // BUG-52: Verify submitter authorization before promoting stub
-        if (existingRow.submitted_by && existingRow.submitted_by !== user.sub) {
+      if (existingRow && existingRow.is_sms_stub && existingRow.submitted_by) {
+        // BUG-52: Verify submitter authorization before promoting caller-owned stub
+        if (existingRow.submitted_by !== user.sub) {
           throw new HttpError(403, "Not authorized to promote this SMS stub");
         }
 
-        // BUG-52, REG-05: Preserve clinician review if already conducted on the emergency stub
+        const updatePayload = buildStubPromotionPayload(record);
         if (existingRow.reviewed_at !== null || existingRow.overridden_triage !== null) {
-          record.triage_level = existingRow.triage_level ?? record.triage_level;
-          record.triage_priority = existingRow.triage_priority ??
-            (result.tier === "EMERGENCY" ? 0 : result.tier === "URGENT" ? 1 : 2);
-          record.needs_review = existingRow.needs_review ?? false;
+          updatePayload.triage_level = existingRow.triage_level ?? updatePayload.triage_level;
+          updatePayload.needs_review = existingRow.needs_review ?? false;
         }
-
-        // Exclude immutables from update payload (BUG-02, BUG-52)
-        const updatePayload: Record<string, unknown> = {};
-        const immutables = new Set(["id", "client_id", "submitted_by", "facility_id"]);
-        for (const [k, v] of Object.entries(record)) {
-          if (!immutables.has(k)) {
-            updatePayload[k] = v;
-          }
-        }
-        updatePayload.is_sms_stub = false;
-        updatePayload.updated_at = new Date().toISOString();
-
         const { data: updatedRows, error: updateErr } = await db
           .from("case_records")
           .update(updatePayload)
           .eq("client_id", clientUuidStr)
+          .eq("is_sms_stub", true)
           .select();
 
         if (updateErr) throw updateErr;
-        response = (updatedRows && updatedRows[0]) || record;
-        isNewOrPromoted = true;
+        response = updatedRows?.[0] ?? {};
+        isNewOrPromoted = Boolean(response.id);
       } else if (existingRow) {
-        // Existing complete submission — idempotent duplicate response (BUG-01)
-        const { data: existingFetch, error: existingFetchErr } = await db
-          .from("case_records")
-          .select(
-            "id, client_id, triage_level, triage_confidence, risk_driver, created_at, created_offline, facility_id, is_sms_stub",
-          )
-          .eq("client_id", clientUuidStr);
-
-        if (existingFetchErr) throw existingFetchErr;
-        response = (existingFetch && existingFetch[0]) || record;
-        isNewOrPromoted = false;
+        response = {};
       } else {
-        // Clean new submission
         const { data: upserted, error: upsertError } = await db
           .from("case_records")
           .upsert(record, { onConflict: "client_id", ignoreDuplicates: true })
           .select();
 
         if (upsertError) throw upsertError;
+        response = upserted?.[0] ?? {};
+        isNewOrPromoted = Boolean(response.id);
+      }
 
-        if (!upserted || upserted.length === 0) {
-          const { data: existingFetch } = await db
-            .from("case_records")
-            .select(
-              "id, client_id, triage_level, triage_confidence, risk_driver, created_at, created_offline, facility_id, is_sms_stub",
-            )
-            .eq("client_id", clientUuidStr);
-          response = (existingFetch && existingFetch[0]) || record;
-          isNewOrPromoted = false;
+      if (!isNewOrPromoted) {
+        // A concurrent promotion or retry must resolve to an actual saved
+        // case before the caller can safely dequeue the event.
+        const { data: saved, error } = await db.from("case_records")
+          .select(
+            "id, client_id, triage_level, triage_confidence, risk_driver, needs_review, created_at, created_offline, facility_id, is_sms_stub, patient_name, patient_age, patient_sex, chief_complaint",
+          )
+          .eq("client_id", clientUuidStr)
+          .eq("submitted_by", user.sub)
+          .eq("is_sms_stub", false)
+          .is("deleted_at", null)
+          .maybeSingle();
+        if (error) throw error;
+
+        if (saved?.id) {
+          const savedMismatch = (saved.patient_name !== undefined && saved.patient_name !== record.patient_name) ||
+            (saved.patient_age !== undefined && saved.patient_age !== record.patient_age) ||
+            (saved.patient_sex !== undefined && saved.patient_sex !== record.patient_sex) ||
+            (saved.chief_complaint !== undefined && saved.chief_complaint !== record.chief_complaint);
+          if (savedMismatch) {
+            throw new HttpError(409, "Case record with this client_id conflicts with an existing submission");
+          }
+          response = {
+            id: saved.id,
+            client_id: saved.client_id,
+            triage_level: saved.triage_level,
+            triage_confidence: saved.triage_confidence,
+            risk_driver: saved.risk_driver,
+            needs_review: saved.needs_review,
+            created_at: saved.created_at,
+            created_offline: saved.created_offline,
+            facility_id: saved.facility_id,
+            is_sms_stub: saved.is_sms_stub,
+          };
         } else {
-          response = upserted[0]!;
-          isNewOrPromoted = true;
+          // RLS hides webhook-created SMS stubs (submitted_by IS NULL) from ASHA workers.
+          // Delegate promotion and collision classification to caller-scoped SECURITY DEFINER RPC.
+          const { data: rpcData, error: rpcErr } = await db.rpc("fn_promote_webhook_sms_stub", {
+            p_client_id: clientUuidStr,
+            p_payload: buildStubPromotionPayload(record),
+          });
+          if (rpcErr) throw rpcErr;
+
+          const outcome = rpcData as { status?: string; row?: Record<string, unknown> } | null;
+          switch (outcome?.status) {
+            case "promoted":
+              if (!outcome.row || typeof outcome.row.id !== "string") {
+                throw new HttpError(503, "Could not confirm a saved submission. Please retry.");
+              }
+              response = outcome.row;
+              isNewOrPromoted = true;
+              break;
+            case "already_promoted":
+              if (!outcome.row || typeof outcome.row.id !== "string") {
+                throw new HttpError(503, "Could not confirm a saved submission. Please retry.");
+              }
+              response = outcome.row;
+              break;
+            case "deleted":
+              throw new HttpError(409, "Case record has been deleted and cannot be resubmitted");
+            case "conflict":
+              throw new HttpError(409, "Case record with this client_id conflicts with an existing submission");
+            case "forbidden":
+              await logPhiAccess({
+                eventType: AuditEventType.PHI_UPDATE,
+                userId: user.sub ?? "unknown",
+                userRole: role,
+                resourceType: "case_records",
+                resourceId: null,
+                facilityId,
+                ipAddress: getClientIp(c),
+                details: { action: "submit_collision_denied", outcome: "denied" },
+              });
+              throw new HttpError(403, "Not authorized for this case or client_id");
+            case "not_found":
+            default:
+              throw new HttpError(503, "Could not confirm a saved submission. Please retry.");
+          }
         }
       }
 
       await logPhiAccess({
-        eventType: AuditEventType.PHI_CREATE,
+        eventType: isNewOrPromoted ? AuditEventType.PHI_CREATE : AuditEventType.PHI_READ,
         userId: user.sub ?? "unknown",
         userRole: role,
         resourceType: "case_records",
         resourceId: typeof response.id === "string" ? response.id : null,
         facilityId,
         ipAddress: getClientIp(c),
-        details: { created_offline: Boolean(form.created_offline), needs_review: Boolean(record.needs_review) },
+        details: {
+          created_offline: Boolean(form.created_offline),
+          needs_review: Boolean(response.needs_review ?? record.needs_review),
+          ...(isNewOrPromoted ? {} : { idempotent_retry: true }),
+        },
       });
 
       // Genuinely new or promoted EMERGENCY case (not a retried duplicate) — notify doctors
-      if (isNewOrPromoted && result.tier === "EMERGENCY") {
+      if (isNewOrPromoted && response.triage_level === "EMERGENCY") {
         const caseId = typeof response.id === "string" ? response.id : undefined;
         runInBackground(
           pushEmergencyAlert(
             facilityId,
             "EMERGENCY case submitted",
-            `${chiefComplaint} — ${riskDriver}`.slice(0, 150),
+            "Open VitalNet to review this case.",
             caseId,
           ),
         );
@@ -464,7 +525,7 @@ cases.post(
       return c.json(response);
     } catch (e) {
       if (e instanceof HttpError) throw e;
-      console.error(`submit_case failed for client_id=${form.client_id ?? "(none)"}:`, e);
+      console.error("Case submission failed");
       throw new HttpError(500, "An internal server error occurred. The case was not saved. Please retry.");
     }
   },
@@ -593,23 +654,23 @@ cases.post("/api/cases/sms-gateway", rateLimit(60, 60), async (c) => {
   }
 
   const clientId = decoded.client_id ?? decoded.clientId ?? crypto.randomUUID();
-  const patientKey = `sms_${clientId}`;
+  // A client UUID is not a valid patient key. The full submission supplies one.
+  const patientKey = null;
   const triageLevel = decoded.triage_level ?? decoded.tier ?? "ROUTINE";
-  const triagePriority = triageLevel === "EMERGENCY" ? 0 : triageLevel === "URGENT" ? 1 : 2;
-
   if (user && user.resolvedRole !== "super_admin" && !user.resolvedFacilityId) {
     throw new HttpError(403, "Account has no facility assigned");
   }
 
+  const destination = user && user.resolvedRole !== "super_admin"
+    ? user.resolvedFacilityId
+    : facilityId ?? user?.resolvedFacilityId;
+  if (!destination) throw new HttpError(400, "A facility is required for SMS intake");
+
   const stubRecord = {
     client_id: clientId,
     is_sms_stub: true,
-    submitted_by: user?.sub ?? "00000000-0000-0000-0000-000000000000",
-    facility_id: user
-      ? (user.resolvedRole === "super_admin"
-        ? (facilityId ?? user.resolvedFacilityId ?? "00000000-0000-0000-0000-000000000001")
-        : user.resolvedFacilityId!)
-      : (facilityId ?? "00000000-0000-0000-0000-000000000001"),
+    submitted_by: user?.sub ?? null,
+    facility_id: parseUuid(destination, "facility_id"),
     patient_name: "Emergency Patient (SMS)",
     patient_location: "Community (SMS Intake)",
     complaint_duration: "acute (<24h)",
@@ -625,7 +686,7 @@ cases.post("/api/cases/sms-gateway", rateLimit(60, 60), async (c) => {
     temperature: decoded.temperature ?? null,
     is_pregnant: decoded.is_pregnant ?? false,
     triage_level: triageLevel,
-    triage_priority: triagePriority,
+    llm_status: "fallback",
     triage_confidence: 0.85,
     risk_driver: "SMS Gateway Emergency Stub Intake",
     needs_review: true,
@@ -637,7 +698,7 @@ cases.post("/api/cases/sms-gateway", rateLimit(60, 60), async (c) => {
       triage_level: triageLevel,
       primary_risk_driver: "Emergency SMS Alert Stub",
       recommended_immediate_actions: ["[Rule-Mandated] Await complete HTTPS transmission; monitor patient."],
-      llm_status: "sms_stub",
+      llm_status: "fallback",
     },
   };
 
@@ -645,11 +706,9 @@ cases.post("/api/cases/sms-gateway", rateLimit(60, 60), async (c) => {
     const { error: stubError } = await db
       .from("case_records")
       .upsert(stubRecord, { onConflict: "client_id", ignoreDuplicates: true });
-    if (stubError) {
-      console.warn("Could not persist SMS stub to database:", stubError);
-    }
-  } catch (err) {
-    console.warn("SMS stub DB persistence failed:", err);
+    if (stubError) throw stubError;
+  } catch {
+    throw new HttpError(503, "SMS intake could not be saved. Please retry.");
   }
 
   return c.json({

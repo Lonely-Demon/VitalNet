@@ -8,27 +8,34 @@ Architecture, Decision Rationale & Technical Analysis
 | Project Name | VitalNet — AI-Driven Rural Healthcare Intelligence |
 | Domain | HealthTech / Clinical Decision Support / Rural Healthcare Infrastructure |
 | Scope | Problem analysis, competitive landscape, architecture, stack decisions, feasibility, impact |
-| Status | Living document — current state of a working system, not a proposal |
+| Status | Design and research record with current implementation notes |
 
 **Intent:** this document explains *why* VitalNet is built the way it is —
 the problem it targets, the alternatives weighed at each decision point,
 what was rejected and why, and what the system honestly does and does not
 claim. It supersedes an earlier draft written for a hackathon submission;
 that framing (build windows, demo risk, judging criteria) has been removed
-entirely. Everything described below reflects the system as it exists
-today, verified against the current source, not an aspirational roadmap.
+entirely. Design sections describe the decisions and constraints at the
+time. Current operational and release details are linked below.
 For "what exists where," see `CODEBASE_MAP.md`; for current branches,
 deployments, verification, and maintenance rules, see
 `docs/REPOSITORY_STATUS.md`; for the numbered decision log, see
 `docs/DECISIONS.md`; for regulatory posture, see
 `docs/CLINICAL_GOVERNANCE.md`.
 
-> **Current posture (2026-08-22):** The approved refinement work is merged on
-> `dev` and available on `test` for controlled preproduction testing. The
-> legacy FastAPI backend remains the live runtime authority, the Edge Function
-> remains uncut, and VitalNet remains a prototype rather than clinically
-> validated software. Historical implementation paths in older sections are
-> preserved only where they explain the evolution of the design.
+> **Current posture (13 December 2026).** Merged `dev` includes phases
+> 53 and 54 through PR #178. The local candidate adds referral migrations
+> 55 and 56 and a startup workflow contract. FastAPI remains the production
+> runtime. The [repository status](REPOSITORY_STATUS.md) distinguishes
+> implementation from deployment, and the [evidence review](EVIDENCE_REVIEW.md)
+> records the synthetic results, staging gaps, and clinical readiness.
+>
+> The referral hypothesis is that earlier observations may still be
+> relevant when the receiving clinician first reviews the case. The
+> [comparative evidence review](evaluation/HANDOFF_COMPARATIVE_STUDIES.md)
+> distinguishes the value of that information from the value of delivering
+> it through VitalNet. The [missing-vitals analysis](evaluation/MISSING_CONTEXT_EVIDENCE.md)
+> measures classifier changes in synthetic cases.
 
 ---
 
@@ -104,21 +111,13 @@ worker; AiSteth owns a narrow structured signal but is hardware-locked and
 single-domain. VitalNet connects all three — structured intake, ML/LLM
 reasoning, and doctor-facing output — into one workflow.
 
-## 1.4 The Root Cause — One Failure, Four Downstream Consequences
+## 1.4 First-contact information can be lost during referral
 
-The documentation gap is not one of four problems; it is the root cause of
-all four.
+Clinical observations can change during travel. A receiving clinician may be unable to reconstruct an earlier abnormality or an intervention from a repeat examination. VitalNet aims to preserve those details through first review.
 
-| Downstream Failure | What Goes Wrong | How the Documentation Gap Causes It |
-|---|---|---|
-| Assessment failure | No structured framework for non-routine conditions | No form guides data collection; knowledge gaps produce under-triage on cardiac, respiratory, and neonatal presentations |
-| Documentation failure | A paper slip with name, age, complaint — no format, no retained record | Direct manifestation of the root cause — zero structured data survives the encounter |
-| Travel delay | The patient doesn't know how urgently to travel | Without a triage signal, no urgency is communicated before the journey starts |
-| Doctor starts blind | Every consultation starts from zero; several minutes per patient across dozens of patients a day | The doctor gets whatever the patient can describe verbally — no history, no vitals trend, no risk flags |
+Separate four possible gaps when evaluating a referral. Was the measurement taken, recorded, transferred and available to the clinician in time? Software can help with documentation and delivery. Equipment, staffing, transport and clinical judgment remain independent constraints.
 
-VitalNet does not solve travel distance, doctor shortage, or PHC
-absenteeism — those are structural constraints. It solves the documentation
-gap, the one failure of the four that software can actually fix.
+See [referral evidence and proposed comparison](REFERRAL_EVIDENCE.md) for study populations, limitations and a test against structured paper. The effect on clinical outcomes in ASHA-to-PHC referrals remains unknown.
 
 ## 1.5 India-Specific Context
 
@@ -217,7 +216,7 @@ actually stands.
 | **AI Diagnostic Layer** | Multilingual intake, triage classification, LLM briefing, doctor dashboard | **BUILT — this is the whole system today** | Requires no dedicated hardware, proves the intelligence-bridge concept end to end, and is the only layer with no external prerequisite |
 | Edge Layer | ESP32 wearables, local sensor inference, offline vitals capture | Not started | Requires hardware outside this project's current scope; manual vitals entry produces an identical data shape for the AI layer to consume — the schema is already wearable-ready |
 | Privacy Layer | Federated learning, zk-SNARKs, DID-Comm | Not started | Meaningful only once there's a fleet of devices and real patient data to protect across them; wraps around a working intelligence layer rather than gating it |
-| Cloud Layer | Message queues, container orchestration, multi-region deployment | Not started at that scale; current deployment (Railway + Vercel, §5.7) is adequate for the actual traffic this system sees | Infrastructure that scales a service that must exist first — the FastAPI backend is already the service such infrastructure would sit in front of |
+| Cloud Layer | Message queues, container orchestration, multi-region deployment | Not started at that scale; the deployment setup is described in §5.7 | Infrastructure that scales a service that must exist first — the FastAPI backend is already the service such infrastructure would sit in front of |
 | Workflow Layer | Facility workflow automation, bed management, assignment | **Partially built** — doctor dashboard, referral workflow, and self-reported facility capacity all exist | Full bed-management automation needs integration with systems this project doesn't control (hospital information systems) |
 
 The decision to build the AI Diagnostic Layer first, and to make it as
@@ -230,7 +229,7 @@ output, so none of them are useful without it working first.
 | Evaluation Factor | AI Layer | Edge Layer | Privacy Layer | Cloud Layer | Workflow Layer |
 |---|---|---|---|---|---|
 | No hardware dependency | Yes | No | Yes | Yes | Yes |
-| Directly targets the root cause (§1.4) | Yes | Partial | No | No | Partial |
+| Targets the information gap (§1.4) | Yes | Partial | No | No | Partial |
 | Usable standalone, no other layer required | Yes | No | No | No | No |
 | Produces a working, demonstrable system today | Yes | No | Partial | Partial | Partial |
 
@@ -260,7 +259,7 @@ output, so none of them are useful without it working first.
 | 5 | Risk classification | A single `HistGradientBoostingClassifier`, trained once and run identically online (Python) and offline (pure-JS tree evaluator) — no case can classify differently depending on connectivity | `ROUTINE` / `URGENT` / `EMERGENCY` + confidence + a `low_confidence` abstention flag |
 | 6 | NEWS2 concerning-vital floor | A milder deterministic rule: any single vital in the NEWS2 "concerning" band can never be left as ROUTINE — floors to URGENT | Guards the model against under-triage on a class of ambiguous-but-concerning vitals |
 | 7 | Explain the rationale | Real SHAP `TreeExplainer` attributions on the model's own prediction, translated into plain clinical language | A stated primary risk driver, not a black box |
-| 8 | Generate the briefing | 4-tier LLM fallback (Groq Llama-3.3-70B → Groq Llama-3.1-8B → Gemini 2.5 Flash → Gemini 2.5 Flash-Lite), JSON-schema-locked output; the triage tier and disclaimer are hard-enforced server-side and cannot be altered by the LLM under any tier | Structured briefing: differentials, red flags, recommended actions, uncertainty flags |
+| 8 | Generate the briefing | Deterministic local text or configured Groq models. Gemini fallback is limited to opted-in synthetic development. The server sets the triage tier and disclaimer in either path. | Structured briefing |
 | 9 | Persist | Supabase/PostgreSQL, Row-Level Security enforced per role, audit-logged | Timestamped, RLS-protected case record |
 | 10 | Doctor dashboard | React, real-time (Supabase Realtime) priority queue — EMERGENCY first, then URGENT, then ROUTINE; briefing card; review/override/outcome actions | Doctor sees a structured briefing, typically within a couple of seconds of submission |
 | 11 | Notification | EMERGENCY cases fire a Web Push notification to subscribed doctors at the facility as a background task; if the ASHA worker is offline, a one-tap native SMS/`tel:` intent lets them alert the facility over cellular voice/SMS, which needs no data connection at all | The facility is alerted before or as the patient begins travelling |
@@ -347,7 +346,7 @@ every path has a defined fallback, down to a deterministic floor.
 
 | Component | Primary Path | Fallback Chain | User-Visible Impact |
 |---|---|---|---|
-| LLM briefing | Groq Llama-3.3-70B | Groq Llama-3.1-8B → Gemini 2.5 Flash → Gemini 2.5 Flash-Lite | Slight latency increase at worst; the triage tier is never affected because it never came from the LLM in the first place |
+| Clinical briefing | Deterministic local text or configured Groq generation | Smaller Groq model when available, then local fallback. Optional Gemini fallback is limited to opted-in synthetic development. | The classifier supplies the triage tier independently. |
 | Voice transcription | Groq Whisper (`whisper-large-v3-turbo`) | Sarvam AI (`saaras:v3`), only if Groq is unconfigured or a request to it fails | See §5.5 for why the ordering is Groq-first, not Sarvam-first |
 | Triage classification | Trained model (online: Python; offline: pure-JS tree evaluator) | A rules-only fallback if the tree data itself fails to load — the deterministic safety net and NEWS2 floor still run | Triage is *never allowed to fail outright* — see §4.8 |
 | Malformed LLM JSON | Direct JSON parse | `json-repair` library repairs near-miss JSON before falling back to the next model tier | Briefing degrades gracefully instead of surfacing a raw parse error |
@@ -555,9 +554,9 @@ over overclaimed guarantees.
 |---|---|---|
 | Hallucinated diagnosis | A confident differential not supported by the presented vitals | The triage tier is never LLM-derived; the doctor sees the raw intake data alongside the briefing for verification |
 | Dangerous triage override attempt | A tier suggests "stable" when the classifier returned EMERGENCY | `_enforce_schema()` overwrites `triage_level` and `disclaimer` from the already-decided values regardless of what any tier returns |
-| Malformed / partial JSON | A tier returns broken or truncated JSON | `json-repair` attempts a repair first; on genuine failure, falls through to the next tier in the 4-tier chain |
+| Malformed / partial JSON | A tier returns broken or truncated JSON | `json-repair` attempts a repair first; on genuine failure, falls through to the next configured model or the local fallback |
 | Verbose, non-actionable output | Paragraphs of caveats instead of a structured card | The system prompt explicitly constrains output to the schema, with per-field limits |
-| Rate limit / timeout | A provider returns 429 or times out | 4-tier fallback (Groq 70B → Groq 8B → Gemini Flash → Gemini Flash-Lite) — each tier is an independent API/infrastructure provider |
+| Rate limit / timeout | A provider returns 429 or times out | Try the next configured model within the retry budget, then use local text |
 | Over-confidence on sparse input | Only age and chief complaint given, full differential generated anyway | `uncertainty_flags` is a required field; the system prompt explicitly instructs the model to state what's missing rather than estimate |
 
 ## 4.5 Guardrails Architecture
@@ -669,7 +668,7 @@ a result. Triage never fails outright, online or off.
 | Backend | FastAPI (Python) | Pydantic v2, async, uvicorn | Native ML integration with zero bridge layer; async-first for variable-latency LLM calls over rural 4G |
 | Database / Auth / Realtime | Supabase (PostgreSQL) | Row-Level Security on every table, Supabase Auth (JWT), Realtime subscriptions | One managed service covers persistence, auth, and live updates; RLS is a database-level backstop independent of application code |
 | Triage classifier | `HistGradientBoostingClassifier` + real SHAP `TreeExplainer` | 43 engineered features, one model shipped to two runtimes (§4.2) | Best accuracy on structured tabular vitals; natively exportable to a lightweight offline runtime; deterministic and explainable |
-| LLM briefing | Groq (Llama 3.3 70B → 3.1 8B) → Gemini (2.5 Flash → Flash-Lite) | 4-tier async fallback, `json-repair` for malformed output | Two independent providers, four independent rate limits — the briefing panel is never simply blank |
+| Clinical briefing | Local text with optional Groq generation | Bounded retries, JSON repair and local fallback | Keeps the briefing available independently of provider access |
 | Voice transcription | Groq Whisper (`whisper-large-v3-turbo`) first, Sarvam AI (`saaras:v3`) fallback | Either credential alone covers every supported language | See §5.5 for why the order is Groq-first |
 | Hosting | Railway (backend) + Vercel (frontend) | GitHub-integrated auto-deploy | Dockerfile-based, FastAPI-native, adequate free/low-cost tiers for this traffic profile |
 
@@ -708,20 +707,18 @@ deterioration alert, §4.7) and is treated as exactly that: an exception,
 governed by a written test for any future reuse (`docs/DECISIONS.md`
 §20, §22).
 
-## 5.3 LLM API Selection and the 4-Tier Fallback
+## 5.3 Clinical briefing and provider selection
 
-| Factor | Groq (Llama 3.3 70B / 3.1 8B) | Gemini 2.5 Flash / Flash-Lite |
-|---|---|---|
-| Response latency | Fastest hosted inference available at this quality | Slower, but a genuinely independent infrastructure provider |
-| Independence from Groq | — | Fully independent API and infrastructure — a real fallback, not a second call to the same provider |
-| JSON schema enforcement | Strong at 70B/8B scale | Strong |
+FastAPI and Edge can produce deterministic local briefings and patient
+summaries. Set `EXTERNAL_PATIENT_TEXT_ENABLED=false` on both services to
+use them even when provider keys are configured. Optional Groq briefing
+uses a primary and smaller fallback model within the retry budget.
+Generated output retains the server's triage and disclaimer.
 
-Fallback order: Groq Llama-3.3-70B → Groq Llama-3.1-8B (same provider,
-smaller/faster model, for when the larger model specifically is
-unavailable) → Gemini 2.5 Flash → Gemini 2.5 Flash-Lite (a genuinely
-independent provider and infrastructure, for when Groq itself is down).
-Each tier gets a bounded retry before downgrading. This is the
-implementation, not a plan for one.
+The original four-model cascade included two Gemini models as a
+separate-provider fallback. Gemini Developer API use is now limited to
+explicitly opted-in synthetic development. Voice and protocol questions
+follow independent paths. [Processor evidence](PROCESSOR_EVIDENCE.md)
 
 ## 5.4 Entity Extraction — Descoped, and Why That Was the Right Call
 
@@ -786,10 +783,12 @@ translation) rather than more languages superficially.
 
 ## 5.7 Hosting
 
-Railway (backend, Dockerfile-based) + Vercel (frontend, static build) — the
-same combination originally chosen as the fastest path to a publicly
-reachable deployment, and it remains the production hosting target today,
-not merely a demo option. Both platforms auto-deploy from GitHub pushes.
+The design started with a Railway backend and Vercel frontend. The
+repository retains Railway configuration and the preproduction backend
+runs on Render. Vercel builds the React workspace and Supabase provides
+PostgreSQL, Auth and Realtime. See the [deployment runbook](DEPLOYMENT_RUNBOOK.md)
+for the environment map and the
+[preproduction record](PREPRODUCTION_EVIDENCE.md) for observed status.
 
 ---
 
@@ -798,22 +797,22 @@ not merely a demo option. Both platforms auto-deploy from GitHub pushes.
 ## 6.1 What's Actually Built
 
 Nearly everything the original document listed as "roadmap" is now built.
-This table reflects the system as of today, not aspirationally.
+The table lists implemented capabilities. See the repository status for deployment and clinical readiness.
 
 | Capability | Status |
 |---|---|
-| Multilingual intake form (en/hi/ta) | Built |
+| Multilingual intake form (en/hi/ta) | Infrastructure built. Hindi and Tamil are English placeholders pending qualified review. |
 | Structured intake → clinical JSON, server-validated | Built |
-| 43-feature clinical engineering, mirrored online/offline | Built |
+| 43-feature clinical engineering | Shared TypeScript implementation for browser and Edge. FastAPI retains the legacy Python scorer. |
 | Unified triage classifier, safety net, NEWS2 floor, abstention flag | Built |
 | Real SHAP explanations | Built |
-| 4-tier LLM briefing with hard-enforced triage/disclaimer | Built |
+| Local and hosted briefing with server-enforced triage and disclaimer | Implemented. Optional external patient text requires processor review. |
 | Offline-first PWA: local queue, pure-JS triage, idempotent sync | Built |
 | Supabase persistence with RLS across every table | Built |
 | Supabase Auth, hybrid JWT verification, 4-role model (asha_worker/doctor/supervisor/admin) | Built |
 | Doctor dashboard, real-time case feed, review/override/outcome recording | Built |
-| Supervisor dashboard: facility-scoped, aggregate-only, non-PHI team metrics (modeled on NHM's ASHA Facilitator role) | Built |
-| Outbreak early-warning dashboard (CDC EARS C1 aberration detection, informational only) | Built |
+| Supervisor dashboard: aggregate-only team metrics with optional facility filter (modeled on NHM's ASHA Facilitator role) | Built |
+| Outbreak early-warning dashboard (EARS C2 aberration detection, informational only) | Built |
 | Protocol/guideline lookup assistant (grounded, refuses patient-specific questions, async human curation) | Built |
 | Referral workflow between facilities, self-reported facility capacity, predictive load-balancing | Built |
 | Web Push notifications for EMERGENCY cases, offline one-tap SMS/`tel:` alert | Built |
@@ -846,7 +845,7 @@ This table reflects the system as of today, not aspirationally.
 
 | Risk | Mitigation |
 |---|---|
-| LLM provider rate-limited or down | 4-tier fallback across two independent providers; triage is unaffected regardless, since it never depended on the LLM |
+| LLM provider rate-limited or down | Local text remains available if configured model calls fail. Triage runs independently. |
 | In-process rate limiter doesn't share state across horizontally-scaled backend instances | Rate-limit storage backend is configurable to a shared store (e.g. Redis) via a setting — documented, not yet required at current traffic |
 | Supabase outage | The offline-first design means ASHA-side triage keeps working; doctor-side dashboard and persistence are genuinely dependent on Supabase being up — documented as a real dependency in `docs/DISASTER_RECOVERY.md`, not hidden |
 | A future admin route forgets `require_role('admin')` | A regression test asserts every route in every admin-only module carries that dependency — CI-enforced, not a code-review-only convention |
