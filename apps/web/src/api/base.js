@@ -21,23 +21,46 @@ export function validateApiRouting(env) {
   const backend = env.VITE_API_BACKEND
   const edge = env.VITE_EDGE_API_BASE_URL
   const target = resolveApiBase('cases.submit', env.VITE_API_BASE_URL, edge, backend)
-  if (!backend) return // Preserve the original partial routing configuration.
-  let url
-  try {
-    url = new URL(target)
-  } catch {
-    throw new Error('The selected API backend requires an absolute base URL')
+
+  const validateUrl = (raw) => {
+    let parsed
+    try {
+      parsed = new URL(raw)
+    } catch (cause) {
+      throw new Error('The selected API backend requires an absolute base URL', { cause })
+    }
+    const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)
+    if (parsed.username || parsed.password || parsed.search || parsed.hash ||
+        (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback))) {
+      throw new Error('Use an HTTPS API base URL without credentials, query parameters or fragment')
+    }
+    return parsed
   }
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-  if (url.username || url.password || url.search || url.hash ||
-      (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) {
-    throw new Error('Use an HTTPS API base URL without credentials, query parameters or fragment')
-  }
-  if (backend === 'edge') {
-    const project = new URL(env.VITE_SUPABASE_URL)
-    if (url.origin !== project.origin || url.pathname.replace(/\/+$/, '') !== '/functions/v1/api') {
+
+  const validateEdgeUrl = (rawEdge) => {
+    const edgeUrl = validateUrl(rawEdge)
+    let project
+    try {
+      project = new URL(env.VITE_SUPABASE_URL)
+    } catch (cause) {
+      throw new Error('Edge mode requires a valid absolute VITE_SUPABASE_URL', { cause })
+    }
+    if (edgeUrl.origin !== project.origin || edgeUrl.pathname.replace(/\/+$/, '') !== '/functions/v1/api') {
       throw new Error('VITE_EDGE_API_BASE_URL must point to /functions/v1/api on the configured Supabase project')
     }
+  }
+
+  // Always validate Edge URL when configured — partial routing sends authenticated
+  // health, outbreak, and facility reads to Edge even when VITE_API_BACKEND is unset.
+  if (edge) {
+    validateEdgeUrl(edge)
+  } else if (backend === 'edge') {
+    validateEdgeUrl(target)
+  }
+
+  if (!backend) return // Preserve partial routing when Edge URL is absent or valid.
+  if (backend !== 'edge') {
+    validateUrl(target)
   }
 }
 

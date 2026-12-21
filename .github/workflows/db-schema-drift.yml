@@ -35,7 +35,10 @@ on:
       - "backend/supabase/ci_stubs.sql"
       - "backend/supabase/ci_rls_regression_check.sql"
       - "backend/supabase/ci_referral_check.sql"
+      - "backend/supabase/ci_continuity_check.sql"
       - "backend/supabase/workflow_preflight.sql"
+      - "backend/tests/sql/**"
+      - "tools/release/**"
       - ".github/workflows/db-schema-drift.yml"
   schedule:
     - cron: "23 5 * * 1" # weekly, Monday
@@ -124,6 +127,25 @@ jobs:
         run: |
           ready=$(psql "$DB_URL" -X -v ON_ERROR_STOP=1 -qAt -c 'SET ROLE anon' -c 'SELECT public.edge_contract_ready()')
           test "$ready" = t
+
+      - name: Run Edge database preflight script
+        run: psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f tools/release/edge_preflight.sql
+
+      - name: Run SQL regression and negative contract checks
+        run: |
+          set -euo pipefail
+          for f in \
+            backend/tests/sql/pr192_escalation_trigger.sql \
+            backend/tests/sql/pr192_followup_preservation.sql \
+            backend/tests/sql/pr192_referral_dedup_and_insert_guard.sql \
+            backend/tests/sql/pr194_get_user_role_grant.sql \
+            backend/tests/sql/pr194_promotion_ownership.sql \
+            backend/tests/sql/pr194_edge_contract_negative.sql \
+            backend/tests/sql/pr193_edge_preflight_negative.sql
+          do
+            echo "Running $f ..."
+            psql "$DB_URL" -X -v ON_ERROR_STOP=1 -f "$f"
+          done
 
       - name: Compute replayed schema fingerprint
         run: |

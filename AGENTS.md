@@ -45,8 +45,9 @@ backend a task touches:
   signals and facility listing to Edge when `VITE_EDGE_API_BASE_URL` is set.
   FastAPI handles the other endpoints and all requests if the Edge URL is unset.
 - **`apps/api/`** — the Deno and Hono backend in one Supabase Edge Function,
-  running clinical-core in rules-first mode. The production cutover and
-  deployed authentication/push acceptance remain open.
+  running clinical-core in hybrid mode (with rules-first kept disabled by
+  default until clinical review). The production cutover and deployed
+  authentication/push acceptance remain open.
 - **`tools/training/`** — the Python ML training pipeline. Generates
   synthetic patients and pipes them through `packages/clinical-core` (via a
   subprocess CLI) for labels and features; Python only does sklearn
@@ -107,7 +108,7 @@ Always operate within a virtual environment (`python -m venv venv && source venv
 - **Linting**: `cd backend && ruff check .`
 - **Formatting**: `cd backend && ruff format .`
 - **Regenerate ML Models**: `pnpm --filter @vitalnet/clinical-core build && cd tools/training && pip install -r ../../backend/requirements-train.txt && python train_classifier.py`
-  (regenerates `app/ml/models/triage_classifier.pkl` (backend), `apps/web/public/models/triage_trees.json` + `features_config.json` (offline, pure-JS — no ONNX runtime), and the golden-vector fixtures from ONE training run so online/offline triage can never disagree. Labels and features both come from `packages/clinical-core` via a subprocess CLI The legacy evaluator remains separate and has its own compatibility tests.)
+  (regenerates `app/ml/models/triage_classifier.pkl` (backend), `apps/web/public/models/triage_trees.json` + `features_config.json` (offline, pure-JS — no ONNX runtime), and the golden-vector fixtures from ONE training run so online/offline triage can never disagree. Labels and features both come from `packages/clinical-core` via a subprocess CLI. The legacy evaluator remains separate and has its own compatibility tests.)
 
 ### apps/web (React/Vite — pnpm workspace)
 - **Install Dependencies**: Use Node 24 with pnpm 9.15.9 and run `pnpm install --frozen-lockfile` from the repository root.

@@ -1,8 +1,9 @@
 # VitalNet — Repository Status and Maintenance Guide
 
-> **Repository review:** 2026-12-13. Deployment checks and suite counts below
-> are historical snapshots; they were not rerun as part of this documentation
-> update.
+> **Repository review:** 2026-12-20 (PR #194 remediation baseline). Local
+> suite counts below were verified on the remediation candidate; Chromium E2E,
+> Python/Deno dependency audits, and PostgreSQL 16 migration replay remain
+> pending or deferred to CI as noted.
 >
 > This document describes the current repository and deployment posture. It is
 > the short operational companion to `CODEBASE_MAP.md`, not a replacement for
@@ -108,19 +109,19 @@ the procedural commands.
 
 | Verification area | Recorded candidate result |
 |---|---:|
-| Python backend tests, excluding live E2E | 391 passed |
-| Edge function tests | 244 passed |
+| Python backend tests, excluding live E2E (`backend/venv` Python 3.13.7) | 404 passed |
+| Edge function tests (Deno 2.9.8) | 265 passed |
+| Edge packager tests (`apps/api/test_package_edge.py`) | 3 passed |
 | Clinical-core tests | 250 passed |
-| Web unit tests | 59 passed |
-| Chromium tests selected by CI | 20 passed |
-| Python and Deno dependency audits | Clean locally |
-| PostgreSQL 16 migration replay, RLS, referral and continuity checks | Passed through phase 58 |
-| Selective reconstruction of preproduction gaps | Ten reproduced and cleared locally |
+| Web unit tests (Node v26.10.0, pnpm 9.15.9) | 69 passed (node:test) + 2 challenger_m4_node checks |
+| Chromium tests selected by CI | Pending CI run (Chromium headless shell not installed locally; 20 historical) |
+| Dependency audits | pnpm audit has 6 transitive dev/build advisories (see docs/SECURITY.md); Python/Deno audits run in CI |
+| PostgreSQL 16 migration replay, RLS, referral and continuity checks | Deferred to CI db-schema-drift.yml (phase 58 + SQL regression scripts; no local psql) |
 | Vite build and training smoke | Passed locally |
 
-These results cover the local candidate and synthetic fixtures. The
-[preproduction report](PREPRODUCTION_EVIDENCE.md) records the observed
-provider state and hosted checks to rerun.
+These results cover the local PR #194 remediation candidate and synthetic
+fixtures. The [preproduction report](PREPRODUCTION_EVIDENCE.md) records the
+observed provider state and hosted checks to rerun.
 
 ## Evaluation and data boundary
 

@@ -174,7 +174,7 @@ fallback does not erase data already sent.
 ## Dependency management
 
 - Every remote GitHub Action in `.github/workflows/` is pinned to a full commit SHA. The `action-pins` pull-request job runs `tools/ci/check_action_pins.py` and fails if a mutable tag, branch, or short SHA is introduced.
-- The root `package.json` contains narrowly scoped pnpm overrides for the audited transitive versions of `brace-expansion`, `esbuild`, `fast-uri`, `nanoid`, and `postcss`; the committed lockfile is regenerated with the same pnpm major version used by CI. A fresh `pnpm audit` must report zero known npm advisories for the locked graph.
+- The root `package.json` contains narrowly scoped pnpm overrides for the audited transitive versions of `brace-expansion`, `esbuild`, `fast-uri`, `nanoid`, and `postcss`; the committed lockfile is regenerated with the same pnpm major version used by CI. Remaining `pnpm audit` advisories on transitive dev/build packages (`glob`, `minimatch`, `terser`) are tracked via Dependabot until semver-safe upstream releases land.
 - `.github/dependabot.yml` opens daily update PRs for pip/npm/GitHub
   Actions dependencies, targeting `dev`. The npm entry points at the repo
   root, so the single `pnpm-lock.yaml` there covers both `apps/web` and
@@ -185,12 +185,7 @@ fallback does not erase data already sent.
   bumping either requires retraining and committing new model artifacts in
   the same change (see `AGENTS.md` and `backend/app/ml/README.md`).
 - ML model loading performs SHA-256 content verification and optional HMAC deploy signature verification (`VITALNET_MODEL_SIGNING_KEY`).
-- CodeQL (GitHub Advanced Security) runs on every PR across Python,
-  JS/TypeScript, and GitHub Actions workflows. Suppress a reviewed/accepted
-  finding with an inline `# codeql[query-id]` comment on the exact flagged
-  line, with a rationale comment — see `docs/DECISIONS.md` §13 for the
-  correct (current) suppression syntax; the legacy `lgtm[query-id]` syntax
-  is silently ignored by GitHub's current default CodeQL setup.
+- This checkout has no tracked CodeQL workflow (matching `CONTRIBUTING.md`); Python (`pip-audit`, `ruff`) and Deno (`deno audit --lock=deno.lock`, `deno lint`) security/dependency checks run in CI workflows, and GitHub Advanced Security / Dependabot settings are managed in repository settings. If GitHub's external default CodeQL setup flags a line, suppress reviewed/accepted findings with an inline `# codeql[query-id]` comment on the exact flagged line with a rationale comment — see `docs/DECISIONS.md` §13 (`lgtm[query-id]` is ignored).
 - The frontend CycloneDX CLI used by the SBOM job is pinned to an exact package version rather than `latest`. The SBOM is retained as a build artifact and is not treated as clinical evidence.
 - **Software Bill of Materials (SBOM):** the `sbom` CI job (push-only)
   generates a CycloneDX SBOM for both the backend (`cyclonedx-py
@@ -204,9 +199,10 @@ fallback does not erase data already sent.
 
 FastAPI opens a separate Supabase client per caller and shares the HTTP
 transport for connection reuse. The caller's headers and cookies remain
-request-local. Startup checks use zero-row projections and an anonymous
-read-only workflow probe. The operator preflight checks the broader schema,
-including the referral migration prerequisites. See the
+request-local. Startup checks call metadata-only anonymous contract RPCs
+(`workflow_contract_ready()`, `edge_contract_ready()`) without probing PHI
+tables. The operator preflight (`tools/release/edge_preflight.sql`) checks the
+broader schema, triggers, and least-privilege grants. See the
 [preproduction evidence](PREPRODUCTION_EVIDENCE.md) for the live metadata
 findings and the disposable recovery result.
 

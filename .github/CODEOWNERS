@@ -28,3 +28,9 @@
 /backend/app/ml/classifier.py @Lonely-Demon
 /backend/app/ml/clinical_features.py @Lonely-Demon
 /backend/app/ml/contraindications.py @Lonely-Demon
+
+# CI workflows, boundary checks, and release preflight scripts require owner
+# review (alongside GitHub environment required-reviewer protection on deploy).
+/.github/workflows/ @Lonely-Demon
+/tools/ci/ @Lonely-Demon
+/tools/release/ @Lonely-Demon

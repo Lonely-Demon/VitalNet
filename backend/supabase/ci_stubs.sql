@@ -71,6 +71,11 @@ $$;
 GRANT USAGE ON SCHEMA public TO authenticated, anon;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO authenticated, anon;
+-- Hosted Supabase also grants EXECUTE on newly created public functions to
+-- authenticated and anon by default; mirror that so migration replay verifies
+-- explicit revocations.
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT EXECUTE ON FUNCTIONS TO postgres, authenticated, anon, service_role;
 
 -- get_user_role(uuid)/get_user_facility(uuid) are called by
 -- profiles_select_policy_hardened, which schema_snapshot.sql creates —

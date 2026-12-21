@@ -188,9 +188,10 @@ pass its security and clinical release gates before cutover.
 
 ## External processors
 
-Use `EXTERNAL_PATIENT_TEXT_ENABLED=false` for local briefing and patient
-summary output. An unset setting retains the existing provider-enabled
-default. Voice transcription and protocol Q&A are separate paths. Gemini
+`EXTERNAL_PATIENT_TEXT_ENABLED` defaults to `false` (privacy-by-default) for
+local briefing and patient summary output. Set
+`EXTERNAL_PATIENT_TEXT_ENABLED=true` only after explicit processor review and
+approval. Voice transcription and protocol Q&A are separate paths. Gemini
 requires `ENVIRONMENT=development` and `GEMINI_SYNTHETIC_DEV_ENABLED=true`
 for explicitly synthetic development. See
 [processor evidence](../../docs/PROCESSOR_EVIDENCE.md) for the terms and
@@ -216,20 +217,21 @@ SUPABASE_URL=... SUPABASE_ANON_KEY=... SUPABASE_JWT_SECRET=... SUPABASE_SERVICE_
   deno run --allow-net --allow-env index.ts
 ```
 
-Or via the Supabase CLI once installed: `supabase functions serve api`. The same build
-step is required before `supabase functions deploy` — the CLI bundles whatever's on disk
-at deploy time, following the import graph outside `supabase/functions/api/` (Supabase's
-documented monorepo/shared-code support), so a stale or missing `dist/` ships stale or
-broken code silently.
+Or via the Supabase CLI once installed for local serving only:
+`supabase functions serve api`. Do **not** deploy directly from `apps/api/`
+with raw `supabase functions deploy` — it bypasses `package_edge.py` and digest
+verification. All staging/production deployments must go through the isolated
+deployment package (`apps/api/package_edge.py`) and the
+`.github/workflows/api-edge-function.yml` workflow.
 
 ## Testing
 
 ```sh
 cd supabase/functions/api
-deno test --allow-net --allow-env
+deno test --frozen --allow-net --allow-env
 deno fmt --check .
 deno lint .
-deno check index.ts
+deno check --frozen index.ts
 ```
 
 Tests are network-independent (see `test/auth.test.ts`'s header for what's deliberately

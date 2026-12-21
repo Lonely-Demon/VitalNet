@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { mockAuthAndData } from './helpers/mockBackend.js'
+import { loginAs, mockAuthAndData, UUIDS } from './helpers/mockBackend.js'
 
 
 
@@ -301,142 +301,74 @@ test.describe('Milestone M2 Adversarial Verification', () => {
       expect(result.imposterDecrypted).toBeNull()
     })
 
-    test('2.4: draftLoadedRef prevents reload on re-renders once loaded', async ({ page }) => {
-      const result = await page.evaluate(async () => {
-        // Model the IntakeForm draft loading lifecycle
-        let loadDraftCount = 0
-        const draftLoadedRef = { current: false }
-        let profileId = null
+    test('2.4: IntakeForm restores an existing draft once per profile and preserves subsequent typing across re-renders', async ({ page }) => {
+      await loginAs(page, 'asha_worker')
+      await page.evaluate(async (ownerId) => {
+        const { draftHarness } = await import('/tests/helpers/draftHarness.js')
+        const hook = draftHarness(ownerId)
+        await hook.saveDraft({
+          patient_name: 'Saved Draft',
+          patient_age: '34',
+          age_months: '',
+          muac_mm: '',
+          patient_sex: 'female',
+          chief_complaint: 'Fever',
+          custom_complaint: '',
+          complaint_duration: '1–6 hours',
+          location: 'Rampur',
+          bp_systolic: '',
+          bp_diastolic: '',
+          spo2: '',
+          heart_rate: '',
+          temperature: '',
+          symptoms: [],
+          observations: '',
+          known_conditions: '',
+          current_medications: '',
+          is_pregnant: false,
+          human_review_requested: false,
+          human_review_reason: '',
+          consent_captured: false,
+          patient_key: '',
+        })
+      }, UUIDS.asha_worker)
 
-        const mockLoadDraft = async () => {
-          loadDraftCount++
-          return { patient_name: 'Saved Draft' }
-        }
+      await page.reload({ waitUntil: 'networkidle' })
+      const nameInput = page.locator('input[name="patient_name"]')
+      await expect(nameInput).toHaveValue('Saved Draft')
 
-        // Mount 1: profileId is null -> should NOT load
-        if (profileId && !draftLoadedRef.current) {
-          await mockLoadDraft()
-        }
-        const countAfterMount1 = loadDraftCount
-
-        // Mount 2: profileId resolves
-        profileId = 'worker-101'
-        if (profileId && !draftLoadedRef.current) {
-          draftLoadedRef.current = true
-          const draft = await mockLoadDraft()
-          if (draft) {
-            // draft is loaded
-          }
-        }
-        const countAfterProfileResolve = loadDraftCount
-
-        // Subsequent renders: form changes, profileId stays same, ref is true
-        for (let reRender = 0; reRender < 5; reRender++) {
-          if (profileId && !draftLoadedRef.current) {
-            await mockLoadDraft()
-          }
-        }
-        const countAfterReRenders = loadDraftCount
-
-        return {
-          countAfterMount1,
-          countAfterProfileResolve,
-          countAfterReRenders,
-          refState: draftLoadedRef.current,
-        }
-      })
-
-      expect(result.countAfterMount1).toBe(0)
-      expect(result.countAfterProfileResolve).toBe(1)
-      expect(result.countAfterReRenders).toBe(1)
-      expect(result.refState).toBe(true)
+      // Typing and updating other fields triggers re-renders; IntakeForm's
+      // draftOwner/draftReady lifecycle must not reload and overwrite active input.
+      await nameInput.fill('Edited After Restore')
+      await page.locator('input[name="location"]').fill('Updated Village')
+      await expect(nameInput).toHaveValue('Edited After Restore')
+      await expect(page.locator('button[type="submit"]')).toBeEnabled()
     })
 
-    test('2.5: ADVERSARIAL REMEDIATION: When no draft exists at mount, draftLoadedRef must be marked to prevent auto-save from overwriting subsequent typing', async ({ page }) => {
-      const result = await page.evaluate(async () => {
-        const { draftHarness } = await import('/tests/helpers/draftHarness.js')
+    test('2.5: IntakeForm marks draftReady when no draft exists at mount and preserves typing after auto-save', async ({ page }) => {
+      await loginAs(page, 'asha_worker')
+      await page.evaluate(async (ownerId) => {
         const { getOfflineDB } = await import('/src/lib/offlineDB.js')
-
-        const ownerId = 'adversarial-typer-999'
         const db = await getOfflineDB()
-        // Ensure no draft exists initially
         await db.delete('form-drafts', `draft-${ownerId}`)
+      }, UUIDS.asha_worker)
 
-        // Simulate IntakeForm's fixed hook & effect behavior:
-        // const draftLoadedRef = useRef(false)
-        // const profileId = profile?.id ?? null
-        // useEffect(() => {
-        //   if (!profileId || draftLoadedRef.current) return
-        //   draftLoadedRef.current = true
-        //   let mounted = true
-        //   loadDraft().then(draft => {
-        //     if (mounted && draft) {
-        //       setForm(draft)
-        //       showToast('Restored unsaved draft', 'info')
-        //     }
-        //   }).catch(console.error)
-        //   return () => { mounted = false }
-        // }, [profileId, loadDraft, showToast])
+      await page.reload({ waitUntil: 'networkidle' })
+      const nameInput = page.locator('input[name="patient_name"]')
+      const submitBtn = page.locator('button[type="submit"]')
+      await expect(submitBtn).toBeEnabled()
 
-        let draftLoadedRef = false
-        let formState = { patient_name: '', chief_complaint: '' }
-        let toastShown = null
-        let overwriteOccurred = false
+      // Step 1: User starts typing; auto-save (1s debounce) persists 'Priya'
+      await nameInput.fill('Priya')
+      await page.waitForTimeout(1200)
 
-        // Step 1: Component mounts with ownerId -> sets draftLoadedRef = true unconditionally
-        const hook1 = draftHarness(ownerId)
-        if (ownerId && !draftLoadedRef) {
-          draftLoadedRef = true
-          const initialDraft = await hook1.loadDraft()
-          if (initialDraft) {
-            formState = initialDraft
-          }
-        }
-        // Notice: initialDraft was null, but draftLoadedRef is now marked true!
+      // Step 2: User continues typing 'Priya Sharma' and triggers re-renders
+      await nameInput.fill('Priya Sharma')
+      await page.locator('input[name="patient_age"]').fill('28')
+      await page.waitForTimeout(200)
 
-        // Step 2: User starts typing "Priya"
-        formState = { patient_name: 'Priya', chief_complaint: 'Fever' }
-
-        // Step 3: Debounce timer (1s) saves "Priya" to IndexedDB
-        await hook1.saveDraft(formState)
-
-        // Step 4: User continues typing to "Priya Sharma"
-        formState = { patient_name: 'Priya Sharma', chief_complaint: 'Fever' }
-
-        // Step 5: Component re-renders because form changed.
-        // loadDraft callback reference is memoized via useCallback
-        const hook2 = draftHarness(ownerId)
-
-        // Guard check in IntakeForm line 175:
-        // if (!profileId || draftLoadedRef.current) return
-        if (ownerId && !draftLoadedRef) {
-          const draftOnReRender = await hook2.loadDraft()
-          if (draftOnReRender) {
-            // If this runs, it would overwrite formState!
-            if (formState.patient_name === 'Priya Sharma' && draftOnReRender.patient_name === 'Priya') {
-              overwriteOccurred = true
-              formState = draftOnReRender
-              toastShown = 'Restored unsaved draft'
-            }
-          }
-        }
-
-        return {
-          draftLoadedRefState: draftLoadedRef,
-          overwriteOccurred,
-          finalFormState: formState,
-          toastShown,
-        }
-      })
-
-      // Remediation verification:
-      // When initialDraft is null, draftLoadedRef was set to true unconditionally.
-      // Subsequent renders and auto-saves do NOT re-execute loadDraft,
-      // keeping overwriteOccurred as false and preserving active user typing!
-      expect(result.draftLoadedRefState).toBe(true)
-      expect(result.overwriteOccurred).toBe(false)
-      expect(result.finalFormState.patient_name).toBe('Priya Sharma')
-      expect(result.toastShown).toBeNull()
+      await expect(nameInput).toHaveValue('Priya Sharma')
+      await expect(submitBtn).toBeEnabled()
     })
   })
 

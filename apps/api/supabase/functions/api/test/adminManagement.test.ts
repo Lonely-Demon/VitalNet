@@ -132,6 +132,101 @@ Deno.test("management enforces PHC staff scope, supervisor target role and facil
     assertEquals((await request("PATCH", toggle)).status, 200);
     assertEquals((await request("POST", admins + "/" + target + "/deactivate")).status, 200);
     assertEquals(writes, [{ is_active: false }, { is_active: false }]);
+    assertEquals((await request("PATCH", "supervisor/management/facilities/not-a-uuid/toggle")).status, 400);
+    role = "admin";
+    assertEquals((await request("PATCH", users + "/not-a-uuid", { full_name: "Rejected" })).status, 400);
+    role = "supervisor";
+    assertEquals((await request("POST", admins, { ...testAccount, facility_id: "not-a-uuid" })).status, 400);
+    assertEquals((await request("PATCH", admins + "/" + target, { facility_id: "not-a-uuid" })).status, 400);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("listAccounts degrades per-row auth metadata failures instead of aborting the page", async () => {
+  _setConfigForTest({
+    supabaseUrl: "https://synthetic-project.supabase.co",
+    supabaseAnonKey: "anon",
+    supabaseJwtSecret: secret,
+    supabaseServiceRoleKey: "service",
+    environment: "staging",
+    frontendUrl: "",
+    corsAllowedOrigins: "",
+    jwtLocalVerification: true,
+    revocationRecheckSeconds: 0,
+    csrfToken: "test",
+    groqApiKey: "",
+    geminiApiKey: "",
+    sarvamApiKey: "",
+    vapidPublicKey: "",
+    vapidPrivateKey: "",
+    vapidSubject: "",
+    dataRetentionDays: 0,
+  });
+  const token = await new SignJWT({ sub: caller }).setProtectedHeader({ alg: "HS256" }).setAudience("authenticated")
+    .setExpirationTime("5m").sign(new TextEncoder().encode(secret));
+  const app = new Hono<AppEnv>();
+  app.onError((err, c) => {
+    if (err instanceof HttpError) return c.json({ detail: err.message }, err.status as 400 | 403 | 502);
+    throw err;
+  });
+  app.route("/", admin);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    const params = url.searchParams;
+    if (url.pathname.endsWith("/rpc/fn_rate_limit")) return Promise.resolve(Response.json(true));
+    if (url.pathname.endsWith("/profiles")) {
+      if (params.get("id") === "eq." + caller) {
+        return Promise.resolve(Response.json([{ role: "supervisor", facility_id: null, is_active: true }]));
+      }
+      return Promise.resolve(Response.json([
+        {
+          id: target,
+          full_name: "Degraded Admin",
+          role: "admin",
+          facility_id: facility,
+          asha_id: null,
+          is_active: true,
+          created_at: "2026-01-01T00:00:00Z",
+          facilities: { name: "PHC A", district: "D1" },
+        },
+        {
+          id: other,
+          full_name: "Healthy Admin",
+          role: "admin",
+          facility_id: facility,
+          asha_id: null,
+          is_active: true,
+          created_at: "2026-01-02T00:00:00Z",
+          facilities: { name: "PHC A", district: "D1" },
+        },
+      ]));
+    }
+    if (url.pathname.endsWith("/auth/v1/admin/users/" + target)) {
+      return Promise.resolve(Response.json({ message: "upstream timeout" }, { status: 500 }));
+    }
+    if (url.pathname.endsWith("/auth/v1/admin/users/" + other)) {
+      return Promise.resolve(Response.json({
+        user: { id: other, email: "healthy@example.org", created_at: "2026-01-02T00:00:00Z", last_sign_in_at: null },
+      }));
+    }
+    if (url.pathname.endsWith("/phi_audit_log")) return Promise.resolve(Response.json([]));
+    throw new Error("Unexpected request " + req.method + " " + url.pathname);
+  };
+  try {
+    const res = await app.request("/api/supervisor/management/admins", {
+      method: "GET",
+      headers: { Authorization: "Bearer " + token },
+    });
+    assertEquals(res.status, 200);
+    const body = await res.json() as { data: Array<Record<string, unknown>> };
+    assertEquals(body.data.length, 2);
+    assertEquals(body.data[0]?.id, target);
+    assertEquals(body.data[0]?.email, null);
+    assertEquals(body.data[0]?.created_at, "2026-01-01T00:00:00Z");
+    assertEquals(body.data[1]?.email, "healthy@example.org");
   } finally {
     globalThis.fetch = originalFetch;
   }

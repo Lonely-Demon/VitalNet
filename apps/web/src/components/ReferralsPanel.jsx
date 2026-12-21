@@ -41,6 +41,7 @@ export default function ReferralsPanel() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
+  const [pageError, setPageError] = useState(null)
   const [actioningId, setActioningId] = useState(null)
   const [copiedSbarId, setCopiedSbarId] = useState(null)
   const [editedSbar, setEditedSbar] = useState({})
@@ -66,7 +67,8 @@ export default function ReferralsPanel() {
   const revision = useRef(0)
   const fetchReferrals = useCallback(async (cursor = null) => {
     const request = ++revision.current
-    setError(null)
+    if (!cursor) setError(null)
+    setPageError(null)
     setLoadingMore(Boolean(cursor))
     try {
       const data = await listReferrals({ direction, cursor })
@@ -75,7 +77,10 @@ export default function ReferralsPanel() {
       setReferrals(current => cursor ? [...current, ...page] : page)
       setNextCursor(data.nextCursor || null)
     } catch (e) {
-      if (request === revision.current) setError(e.message)
+      if (request === revision.current) {
+        if (cursor) setPageError(e.message)
+        else setError(e.message)
+      }
     } finally {
       if (request === revision.current) {
         setLoading(false)
@@ -253,6 +258,18 @@ export default function ReferralsPanel() {
               </div>
             )
           })}
+        </div>
+      )}
+      {pageError && (
+        <div role="alert" className="mt-4 bg-emergency/10 border border-emergency/30 rounded-lg px-4 py-3 text-emergency text-sm flex items-center justify-between gap-3">
+          <span>{pageError}</span>
+          <button
+            type="button"
+            onClick={() => fetchReferrals(nextCursor)}
+            className="underline font-semibold shrink-0"
+          >
+            Retry
+          </button>
         </div>
       )}
       {nextCursor && (

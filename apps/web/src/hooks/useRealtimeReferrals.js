@@ -1,5 +1,5 @@
 // frontend/src/hooks/useRealtimeReferrals.js
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { supabase } from '../lib/supabase'
 
 /**
@@ -15,6 +15,14 @@ import { supabase } from '../lib/supabase'
  * @param {string}   options.facilityId - Filters to referrals touching this facility (optional; omit for admin/global)
  */
 export function useRealtimeReferrals({ onInsert, onUpdate, facilityId } = {}) {
+  const onInsertRef = useRef(onInsert)
+  const onUpdateRef = useRef(onUpdate)
+
+  useEffect(() => {
+    onInsertRef.current = onInsert
+    onUpdateRef.current = onUpdate
+  }, [onInsert, onUpdate])
+
   useEffect(() => {
     const channelName = `referrals_${facilityId ?? 'all'}_${Date.now()}`
     let channel = supabase.channel(channelName)
@@ -24,12 +32,12 @@ export function useRealtimeReferrals({ onInsert, onUpdate, facilityId } = {}) {
         .on(
           'postgres_changes',
           { event: 'INSERT', schema: 'public', table: 'referrals', ...(filter ? { filter } : {}) },
-          (payload) => onInsert?.(payload.new)
+          (payload) => onInsertRef.current?.(payload.new)
         )
         .on(
           'postgres_changes',
           { event: 'UPDATE', schema: 'public', table: 'referrals', ...(filter ? { filter } : {}) },
-          (payload) => onUpdate?.(payload.new)
+          (payload) => onUpdateRef.current?.(payload.new)
         )
     }
 

@@ -124,9 +124,6 @@ push.delete("/api/push/subscribe", rateLimit(10, 60), requireRole("doctor", "adm
   const endpoint = c.req.query("endpoint");
   if (!endpoint) throw new HttpError(400, "Missing endpoint query parameter");
 
-  // Validate endpoint format on unsubscribe as well
-  validatePushEndpoint(endpoint);
-
   const rawToken = extractBearerToken(c.req.header("authorization"));
   const db = getSupabaseForUser(rawToken);
 
@@ -190,20 +187,25 @@ push.post(
         continue; // already escalated within this threshold window
       }
 
-      await pushEmergencyAlert(
-        candidate.facility_id,
-        "EMERGENCY case still unreviewed",
-        "Open VitalNet to review this case.",
-        candidate.id,
-      );
+      try {
+        await pushEmergencyAlert(
+          candidate.facility_id,
+          "EMERGENCY case still unreviewed",
+          "Open VitalNet to review this case.",
+          candidate.id,
+        );
 
-      const { error: updateError } = await svc
-        .from("case_records")
-        .update({ last_escalated_at: new Date().toISOString() })
-        .eq("id", candidate.id);
-      if (updateError) throw updateError;
+        const { error: updateError } = await svc
+          .from("case_records")
+          .update({ last_escalated_at: new Date().toISOString() })
+          .eq("id", candidate.id);
+        if (updateError) throw updateError;
 
-      escalated.push(candidate.id);
+        escalated.push(candidate.id);
+      } catch (err) {
+        console.warn(`Failed to escalate candidate ${candidate.id}:`, err);
+        continue;
+      }
     }
 
     if (escalated.length) {

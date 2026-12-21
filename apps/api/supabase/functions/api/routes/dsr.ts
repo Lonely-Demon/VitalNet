@@ -128,7 +128,10 @@ dsr.post("/api/admin/cases/:case_id/erase", rateLimit(10, 60), requireRole("admi
   const caseRecord = await fetchCaseOr404(caseUuid);
   authorizeDsrAccess(user, caseRecord);
   const db = getSupabaseForUser(user.token);
-  await eraseCaseRow(caseUuid, db);
+  const eraseStatus = await eraseCaseRow(caseUuid, db);
+  if (eraseStatus === "already_revoked") {
+    return c.json({ status: "already_revoked", case_id: caseUuid });
+  }
 
   await logPhiAccess({
     eventType: AuditEventType.PHI_ERASURE,
@@ -158,13 +161,15 @@ dsr.post("/api/admin/cases/purge-expired", rateLimit(6, 60), requireRole("admin"
     .from("case_records")
     .select("id, facility_id, deleted_at")
     .lt("created_at", threshold)
-    .neq("patient_name", REDACTED);
+    .neq("patient_name", REDACTED)
+    .order("created_at", { ascending: true })
+    .limit(200);
 
   // VN-53-05: Only super_admin scans globally; facility-scoped admin sweeps own
   // facility; a facility-less admin fails closed with zero candidates.
   if (user.resolvedRole !== "super_admin") {
     if (!user.resolvedFacilityId) {
-      return c.json({ enabled: true, checked: 0, purged: 0 });
+      return c.json({ enabled: true, checked: 0, purged: 0, purged_ids: [], failed: [] });
     }
     query = query.eq("facility_id", user.resolvedFacilityId);
   }
@@ -174,22 +179,36 @@ dsr.post("/api/admin/cases/purge-expired", rateLimit(6, 60), requireRole("admin"
 
   const db = getSupabaseForUser(user.token);
   const purged: string[] = [];
+  const failed: Array<{ id: string; detail: string }> = [];
   for (const row of (candidates ?? []) as CaseRecord[]) {
-    if (await eraseCaseRow(row.id, db) === "already_revoked") continue;
-    await logPhiAccess({
-      eventType: AuditEventType.PHI_ERASURE,
-      userId: user.sub ?? "unknown",
-      userRole: user.resolvedRole,
-      resourceType: "case_records",
-      resourceId: row.id,
-      facilityId: row.facility_id,
-      ipAddress: getClientIp(c),
-      details: { reason: "retention_policy_purge", redacted_fields: ERASABLE_CASE_FIELDS },
-    });
-    purged.push(row.id);
+    try {
+      if (await eraseCaseRow(row.id, db) === "already_revoked") continue;
+      await logPhiAccess({
+        eventType: AuditEventType.PHI_ERASURE,
+        userId: user.sub ?? "unknown",
+        userRole: user.resolvedRole,
+        resourceType: "case_records",
+        resourceId: row.id,
+        facilityId: row.facility_id,
+        ipAddress: getClientIp(c),
+        details: { reason: "retention_policy_purge", redacted_fields: ERASABLE_CASE_FIELDS },
+      });
+      purged.push(row.id);
+    } catch (err) {
+      failed.push({
+        id: row.id,
+        detail: err instanceof HttpError ? err.message : "Erasure failed",
+      });
+    }
   }
 
-  return c.json({ enabled: true, checked: (candidates ?? []).length, purged: purged.length });
+  return c.json({
+    enabled: true,
+    checked: (candidates ?? []).length,
+    purged: purged.length,
+    purged_ids: purged,
+    failed,
+  });
 });
 
 // ── Offline Consent Revocation Tombstone (ADR §55) ─────────────────────────────
@@ -212,24 +231,45 @@ dsr.post(
       if (error) throw new HttpError(502, "Consent revocation lookup failed");
       return data;
     };
-    const caseRecord = await findCase("client_id") ?? await findCase("id");
-    if (!caseRecord) {
+    const authorizeConsentRevocation = (row: { submitted_by: string | null; facility_id: string | null }) => {
+      if (user.resolvedRole === "asha_worker") {
+        if (row.submitted_by !== user.sub) {
+          throw new HttpError(403, "Not authorized to revoke consent for this case");
+        }
+        if (row.facility_id && row.facility_id !== user.resolvedFacilityId) {
+          throw new HttpError(403, "Not authorized to access cases outside your facility");
+        }
+      } else if (user.resolvedRole === "doctor" || user.resolvedRole === "admin") {
+        if (!user.resolvedFacilityId || row.facility_id !== user.resolvedFacilityId) {
+          throw new HttpError(403, "Not authorized to access cases outside your facility");
+        }
+      }
+    };
+
+    const clientMatch = await findCase("client_id");
+    let row = clientMatch;
+    if (!row) {
+      row = await findCase("id");
+    } else {
+      try {
+        authorizeConsentRevocation(row);
+      } catch {
+        const idMatch = await findCase("id");
+        if (idMatch) {
+          try {
+            authorizeConsentRevocation(idMatch);
+            row = idMatch;
+          } catch {
+            // Keep original clientMatch so authorization error matches primary lookup.
+          }
+        }
+      }
+    }
+    if (!row) {
       throw new HttpError(404, "Case not found for revocation");
     }
 
-    const row = caseRecord;
-    if (user.resolvedRole === "asha_worker") {
-      if (row.submitted_by !== user.sub) {
-        throw new HttpError(403, "Not authorized to revoke consent for this case");
-      }
-      if (row.facility_id && row.facility_id !== user.resolvedFacilityId) {
-        throw new HttpError(403, "Not authorized to access cases outside your facility");
-      }
-    } else if (user.resolvedRole === "doctor" || user.resolvedRole === "admin") {
-      if (!user.resolvedFacilityId || row.facility_id !== user.resolvedFacilityId) {
-        throw new HttpError(403, "Not authorized to access cases outside your facility");
-      }
-    }
+    authorizeConsentRevocation(row);
 
     if (await eraseCaseRow(row.id, db) === "already_revoked") {
       return c.json({ status: "already_revoked", client_id: clientId, case_id: row.id });

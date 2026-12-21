@@ -86,24 +86,3 @@ export async function adminToggleFacility(facilityId) {
   if (!res.ok) throw new Error(await res.text())
   return res.json()
 }
-
-// ── Stats ─────────────────────────────────────────────────────────────────────
-
-export async function adminGetStats() {
-  const headers = await authHeaders()
-  const res = await getWithRetry(`${apiBase('admin.stats')}/api/admin/stats`, headers)
-  if (!res.ok) throw new Error(await res.text())
-  return res.json()
-}
-
-// ── Audit Log ─────────────────────────────────────────────────────────────────
-
-export async function adminGetAuditLog({ before } = {}) {
-  const headers = await authHeaders()
-  const url = new URL(`${apiBase('admin.auditLog')}/api/admin/audit-log`)
-  if (before) url.searchParams.set('before', before)
-  url.searchParams.set('limit', '50')
-  const res = await getWithRetry(url.toString(), headers)
-  if (!res.ok) throw new Error(await res.text())
-  return res.json()   // Returns { entries, hasMore, nextCursor }
-}

@@ -4,4 +4,4 @@ import { stripFunctionPrefix } from "./_shared/functionPrefix.ts";
 // Rewrite the gateway path before Hono matches routes.
 Deno.serve((request) => app.fetch(stripFunctionPrefix(request)));
 
-export default app;
+export default { fetch: (request: Request) => app.fetch(stripFunctionPrefix(request)) };

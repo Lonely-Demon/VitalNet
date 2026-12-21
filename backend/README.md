@@ -14,9 +14,10 @@ cp .env.example .env.local      # fill in local Supabase credentials
 python -m uvicorn app.main:app --reload --port 8000
 ```
 Use a local or isolated synthetic Supabase project with the tracked
-migrations through phase 56. FastAPI validates zero-row projections and
-calls the anonymous workflow readiness RPC before serving traffic. Check
-migration history, grants and the PostgREST schema cache if startup fails.
+migrations through phase 58. FastAPI calls the anonymous
+`workflow_contract_ready()` and `edge_contract_ready()` readiness RPCs before
+serving traffic without issuing PHI table `SELECT` probes. Check migration
+history, grants and the PostgREST schema cache if startup fails.
 After startup, verify liveness at http://localhost:8000/api/health.
 
 The sample environment uses local briefing and patient summary text.
